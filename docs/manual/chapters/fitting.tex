@@ -1547,7 +1547,8 @@ straight line in section~\ref{sec:stderr}.
 \code{p.fisher(theta, level=0.95)} gives Wald intervals from the Fisher information at \code{theta}. The
 curvature of the objective at the optimum says how sharply the fit gets worse as the parameters move, and so how
 far they can move: the covariance of the estimates is the inverse of the Hessian of the objective. The Hessian is
-approximated by $J^\mathsf{T} J$ (the Gauss-Newton approximation), where $J$ is the Jacobian of the residuals,
+approximated by $\mathbf{J}^\mathsf{T} \mathbf{J}$ (the Gauss-Newton approximation), where $\mathbf{J}$ is the
+Jacobian of the residuals,
 (data $-$ model)$/\sigma$, with respect to the parameters; it is exact for a model linear in its parameters and
 good near an optimum that fits the data well. The interval of each parameter is its estimate plus or minus 1.96
 standard deviations (for 95\%).
@@ -1584,7 +1585,7 @@ they should for rate constants; on a linear scale (\code{'lin'}) an interval can
 that must be positive. Use them for a quick look, and confirm with the profile.
 
 \paragraph{Not identifiable.} A parameter involved in a direction along which the objective has essentially no
-curvature (an eigenvalue of $J^\mathsf{T} J$ below $10^{-10}$ of the largest) is reported as not identifiable:
+curvature (an eigenvalue of $\mathbf{J}^\mathsf{T} \mathbf{J}$ below $10^{-10}$ of the largest) is reported as not identifiable:
 its standard deviation and interval are infinite and the printout says ``(not identifiable)''. A parameter that
 can be estimated only poorly from the data is not flagged: it gets a finite but very wide interval, which may be far from the
 truth. The profile shows such parameters reliably.
