@@ -313,6 +313,109 @@ from the curvature is only an approximation. Where the landscape is lopsided, as
 the uncertainty is larger on one side than on the other, and better methods follow the landscape itself such as
 profile likelihood and the bootstrap (section~\ref{sec:intervals}).
 
+\section{How sure is the fitted curve?}
+\label{sec:curveband}
+
+The intervals of section~\ref{sec:stderr} say how precisely each parameter is known. Often the question is about
+the curve instead: how precisely the model's value is known at a given $x$, perhaps one where nothing was measured.
+The same reasoning answers it.
+
+\paragraph{The standard error of the curve.} At any $x$ the fitted line gives the value $a + b\,x$. Repeated
+experiments would give other values of $a$ and $b$, so the value at $x$ would vary too. Its standard deviation over
+repeated experiments is the \emph{standard error of the line} at $x$. For a straight line it is
+\[
+  \mathrm{SE}(x) = s \sqrt{\frac{1}{n} + \frac{(x - \bar{x})^2}{\sum_i (x_i - \bar{x})^2}} \, .
+\]
+The first term under the root is the uncertainty in the height of the line, the second the uncertainty in its slope,
+which matters more the further $x$ lies from $\bar{x}$, the centre of the data. So the standard error is smallest in
+the middle of the data and grows towards the ends, and beyond them. For the data of section~\ref{sec:lsq}
+($n = 11$, $\bar{x} = 5$, $\sum_i (x_i - \bar{x})^2 = 110$, $s = 0.69$) it is 0.21 at $x = 5$ and 0.39 at $x = 0$
+and $x = 10$.
+
+\paragraph{The confidence band.} As for a parameter, the \emph{95\% confidence band} is the fitted value plus or
+minus a multiple of its standard error, worked out at every $x$ and drawn as a shaded area around the curve
+(figure~\ref{fig:basicsband}, the dark shading). Here it runs from 4.58 to 5.52 at $x = 5$, around the fitted
+5.05, and widens to $\pm 0.89$ at the ends. It holds the true line, which is drawn dashed. Three of the eleven
+points lie outside it (at $x = 3$, 4 and 5), and that is as it should be: the band is about where the \emph{line}
+could be, not where the points are.
+The much wider, light shading in the figure answers that second question. It is the \emph{prediction interval},
+where new measurements would fall, and it is explained under ``New measurements: the prediction
+interval'' below.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.85\textwidth]{basics_band}
+\caption{The straight line of section~\ref{sec:lsq} with its 95\% confidence band (dark), where the line could lie,
+and its 95\% prediction interval (light), where new measurements would fall. The confidence band is narrowest at
+the centre of the data, $x = 5$. The prediction interval is much wider because it also includes the measurement
+noise, which here is larger than the uncertainty of the line.}
+\label{fig:basicsband}
+\end{figure}
+
+\paragraph{Why the multiplier is not 1.96.} The value 1.96 comes from the normal distribution
+(figure~\ref{fig:normal}), and it is right when the measurement error $\sigma$ is known, for example when every
+measurement comes with its own standard deviation. Usually it is not known, and it is estimated from the scatter of the
+same data, as $s$. Then $s$ is itself uncertain. Another experiment would give another $s$, sometimes larger than the
+true $\sigma$ and sometimes smaller. When it comes out smaller, the band is too narrow, and it misses the true line
+more often than 1 time in 20. A band from an estimated $s$ therefore needs a larger multiplier to keep its 95\%.
+
+The right multiplier comes from \emph{Student's $t$ distribution}, which describes how far an estimate lies from the
+true value when it is measured in standard errors worked out from $s$ rather than $\sigma$. (It was published in 1908
+by W.~S.~Gosset, who worked for the Guinness brewery and wrote under the name ``Student''.) It looks like the normal
+distribution, but with heavier tails: large deviations are more likely, because $s$ may be too small. How much heavier
+depends on how much information there is about $s$, counted by its \emph{degrees of freedom}: the number of
+measurements less the number of estimated parameters, $n - k$. Each estimated parameter uses up one measurement. A
+straight line, with 2 parameters, passes exactly through 2 points and leaves no scatter to estimate the noise from; a
+third point gives one degree of freedom, a fourth two, and so on. This is why $s$ divides by $n - 2$
+(section~\ref{sec:stderr}). The 11 points here leave 9 degrees of freedom, and the 95\% multiplier is 2.26 rather than
+1.96. The fewer the degrees of freedom, the larger it is; with many, it approaches 1.96:
+
+\begin{center}
+\begin{tabular}{lrrrrrrr}
+\toprule
+degrees of freedom & 2 & 5 & 9 & 20 & 50 & 100 & many \\
+95\% multiplier & 4.30 & 2.57 & 2.26 & 2.09 & 2.01 & 1.98 & 1.96 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The difference is not academic. In 10\,000 repetitions of the experiment, each with new noise and its own estimated $s$, the band with the
+multiplier 2.26 held the true line at $x = 5$ in 94.8\% of them; with 1.96, in only 91.5\%. This is the ``slightly
+too narrow'' of section~\ref{sec:stderr}, and the parameter intervals there can be corrected in the same way.
+
+\paragraph{One point at a time.} The band holds the true value at each $x$ with 95\% confidence. That is not the
+same as holding the whole true line, everywhere at once: in the repeated experiments the whole true line lay inside
+the band in only 87.4\% of them, because somewhere along the line a 1-in-20 miss is more likely than at any one
+point. A band that holds the whole curve with 95\% confidence, called a \emph{simultaneous} band, is wider. The
+band described here, a \emph{pointwise} band, is the one to use for the usual question: how precisely is the curve
+known at this time, or at this dose?
+
+\paragraph{New measurements: the prediction interval.} The confidence band is for the line, not for the points. A new
+measurement at $x$ would also carry its own noise, so it is uncertain by the line's standard error and the noise
+together. The two add as variances,
+\[
+  \text{standard error of a new measurement at } x = \sqrt{\mathrm{SE}(x)^2 + s^2} \, ,
+\]
+and the \emph{95\% prediction interval} is the fitted value plus or minus the same multiplier times this. At $x = 5$
+it is $\pm 1.64$, against $\pm 0.47$ for the line (figure~\ref{fig:basicsband}, light shading); in the repeated
+experiments, 95.1\% of new measurements at $x = 5$ fell inside it. More measurements make the confidence band
+narrower and narrower, but not the prediction interval: however well the line is known, the noise remains, and the
+interval never gets narrower than about $\pm 1.96\,\sigma$.
+
+\paragraph{Any model.} For a model with several parameters $\theta$ the reasoning is the same. The model's value at
+$x$ depends on every parameter. How much it changes with each is its \emph{sensitivity}, the vector
+$g(x) = \partial y(x) / \partial \theta$, and how uncertain the parameters are together is their covariance matrix
+$C$ (section~\ref{sec:fisher}). Then
+\[
+  \mathrm{SE}(x) = \sqrt{g(x)^{\mathsf{T}} \, C \; g(x)} \, ,
+\]
+which for the straight line, with $g = (1, x)$, gives the formula above. As for the parameter intervals, this is
+exact for a model linear in its parameters and an approximation otherwise: good when the parameters are precisely
+estimated, poor when the landscape is lopsided (figure~\ref{fig:modelslice}) or a parameter is poorly determined.
+The \emph{bootstrap} then gives a better band: refit the model to many simulated data sets and take, at each $x$, the
+middle 95\% of the fitted curves. It needs no multiplier, and can be uneven on the two sides of the curve.
+Section~\ref{sec:bands} shows how to compute both kinds of band with roadrunner\_nitro.
+
 \section{Fitting the noise}
 \label{sec:overfit}
 

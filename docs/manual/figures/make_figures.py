@@ -382,6 +382,56 @@ def basics_repeats():
     save('basics_repeats', (6.0, 3.4))
 
 
+def basics_band():
+    """Section 2.6: the straight line with its 95% confidence band and 95% prediction interval, and 10000 repeats
+    of the experiment that check how often each holds what it should."""
+    from scipy.stats import t as student
+    x, y = line_data()
+    n = x.size
+    xbar, sxx = x.mean(), float(((x - x.mean()) ** 2).sum())
+    q = float(student.ppf(0.975, n - 2))           # t with n - 2 degrees of freedom: 2.262 for 11 points
+    xs = np.linspace(0, 10, 201)
+
+    def band(xd, yd, xs, mult):
+        b, a = np.polyfit(xd, yd, 1)
+        s = float(np.sqrt(((yd - a - b * xd) ** 2).sum() / (n - 2)))
+        fit = a + b * xs
+        se = s * np.sqrt(1 / n + (xs - xbar) ** 2 / sxx)        # standard error of the line at each x
+        pe = s * np.sqrt(1 + 1 / n + (xs - xbar) ** 2 / sxx)    # ... of a new measurement there
+        return a, b, s, fit, mult * se, mult * pe
+
+    a, b, s, fit, half, phalf = band(x, y, xs, q)
+    plt.fill_between(xs, fit - phalf, fit + phalf, color='C0', alpha=0.12, lw=0, label='95% prediction interval')
+    plt.fill_between(xs, fit - half, fit + half, color='C0', alpha=0.35, lw=0, label='95% confidence band')
+    plt.plot(xs, fit, color='C0', lw=1.6, label='fitted line')
+    plt.plot(xs, 1 + 0.8 * xs, color='0.4', lw=1, ls='--', label='true line')
+    plt.plot(x, y, 'o', color='k', ms=5, label='data')
+    plt.xlabel('x')
+    plt.ylabel('y')
+    plt.legend(fontsize=8, loc='upper left')
+    at = {xv: int(round(xv / 10 * 200)) for xv in (0.0, 5.0, 10.0)}
+    print(f'  band: t = {q:.4f}, s = {s:.4f}, sxx = {sxx}; ' + ', '.join(
+        f'x = {xv:g}: line {fit[i]:.3f} +/- {half[i]:.3f} ({fit[i] - half[i]:.2f} to {fit[i] + half[i]:.2f}), '
+        f'new measurement +/- {phalf[i]:.3f}' for xv, i in at.items()))
+
+    # repeat the experiment: how often does each band hold the true line, or a new measurement?
+    rng = np.random.default_rng(12)
+    true = 1 + 0.8 * xs
+    hit = {'t5': 0, 'z5': 0, 't0': 0, 'whole': 0, 'new5': 0}
+    for _ in range(10000):
+        yd = 1 + 0.8 * x + rng.normal(0, 0.6, n)
+        _, _, _, f, ht, pt = band(x, yd, xs, q)
+        _, _, _, _, hz, _ = band(x, yd, xs, 1.959964)
+        i5, i0 = at[5.0], at[0.0]
+        hit['t5'] += abs(f[i5] - true[i5]) <= ht[i5]
+        hit['z5'] += abs(f[i5] - true[i5]) <= hz[i5]
+        hit['t0'] += abs(f[i0] - true[i0]) <= ht[i0]
+        hit['whole'] += bool(np.all(np.abs(f - true) <= ht))
+        hit['new5'] += abs(f[i5] - (true[i5] + rng.normal(0, 0.6))) <= pt[i5]
+    print('  band repeats: ' + ', '.join(f'{k} {v / 10000:.3f}' for k, v in hit.items()))
+    save('basics_band', (6.0, 3.6))
+
+
 def basics_overfit():
     """Section 2.6: the straight line against a polynomial of degree 7 on the same eleven points."""
     x, y = line_data()
@@ -766,6 +816,10 @@ if __name__ == '__main__':
         for f in (bode_driven, bode_lag, bode_pathway, bode_spring, bode_rates):
             f()
         sys.exit()
+    if len(sys.argv) > 2 and sys.argv[1] == 'basics':
+        for name in sys.argv[2:]:
+            globals()['basics_' + name]()
+        sys.exit()
     if len(sys.argv) > 2 and sys.argv[1] == 'bif':
         for name in sys.argv[2:]:
             globals()['bif_' + name]()
@@ -784,6 +838,7 @@ if __name__ == '__main__':
     basics_landscape_model()
     basics_local_minima()
     basics_repeats()
+    basics_band()
     basics_overfit()
     time_course()
     first_fit()
