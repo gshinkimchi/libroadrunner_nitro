@@ -23,7 +23,7 @@ pub mod profile;
 pub mod py;
 pub mod trf;
 
-pub use bootstrap::{bootstrap, Bootstrap, BootstrapOptions, Kind, Replicate};
+pub use bootstrap::{bootstrap, refit, Bootstrap, BootstrapOptions, Kind, Replicate};
 pub use global::{Global, GlobalOptions, GlobalResult};
 pub use predict::{PredPoint, Prediction};
 pub use optimize::{fisher, fit, fit_observed, EvalProgress, FitOptions, FitResult, Fisher, GlobalSummary, Method, StartResult};

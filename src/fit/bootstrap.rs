@@ -104,6 +104,29 @@ impl Cost for Wrap<'_> {
     fn cancel(&self, _nfev: usize, _best: f64) -> bool { self.stop.load(Ordering::Relaxed) }
 }
 
+/// Refit p to other data (values and weights, as a bootstrap replicate has them) from theta with the local method:
+/// the end point and its objective on that data (NaN if the refit failed). For callers that resample the data
+/// themselves, such as a bootstrap of the choice between several models, where every model must see the same
+/// resample.
+pub fn refit(p: &Problem, theta: &[f64], d: &Data, method: Method) -> Result<(Vec<f64>, f64), String> {
+    let n = p.n_free();
+    if theta.len() != n { return Err(format!("expected {n} parameter values, got {}", theta.len())); }
+    if d.values.len() != p.measurements.len() || d.weights.len() != p.measurements.len() { return Err("the data do not match the measurements".into()); }
+    let local = method.resolve(p)?;
+    let (lb, ub) = p.bounds();
+    let x0: Vec<f64> = theta.iter().enumerate().map(|(i, &v)| v.clamp(lb[i], ub[i])).collect();
+    let stop = AtomicBool::new(false);
+    let w = Wrap { p, d, stop: &stop };
+    let t = run_local(&w, local, &x0, &lb, &ub, &TrfOptions::default(), &LbfgsbOptions::default());
+    let nllh = match local {
+        Local::Lbfgsb => t.f,
+        _ if t.status == Status::Failed => f64::NAN,
+        Local::NelderMead => t.f,
+        Local::Trf | Local::Lm => p.evaluate_data(&t.x, false, false, Some(d)).map_or(f64::NAN, |e| e.nllh),
+    };
+    Ok((t.x, nllh))
+}
+
 /// Quantile q of sorted values (linear interpolation between order statistics).
 fn quantile(v: &[f64], q: f64) -> f64 {
     if v.is_empty() { return f64::NAN; }
