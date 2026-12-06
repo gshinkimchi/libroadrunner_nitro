@@ -26,7 +26,7 @@ pub mod trf;
 pub use bootstrap::{bootstrap, refit, Bootstrap, BootstrapOptions, Kind, Replicate};
 pub use global::{Global, GlobalOptions, GlobalResult};
 pub use predict::{PredPoint, Prediction};
-pub use optimize::{fisher, fit, fit_observed, EvalProgress, FitOptions, FitResult, Fisher, GlobalSummary, Method, StartResult};
+pub use optimize::{fisher, fisher_dof, interval_multiplier, t_quantile, fit, fit_observed, EvalProgress, FitOptions, FitResult, Fisher, GlobalSummary, Method, StartResult};
 pub use profile::{profile, End, ParamProfile, ProfileOptions, ProfilePoint, Profiles};
 pub use problem::{Data, Eval, LazyProblem, Measurement, Prior, PriorKind, Noise, ObservableDef, ParamDef, Problem, ProblemDef, Scale, Value};
 

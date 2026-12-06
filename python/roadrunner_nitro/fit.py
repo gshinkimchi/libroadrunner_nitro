@@ -305,7 +305,7 @@ class Problem:
         return df
 
     def prediction_bands(self, theta, outputs, times, condition, preequilibration=None, method='linear', level=0.95,
-                         cov=None, ensemble=None):
+                         cov=None, ensemble=None, dof=None):
         """Confidence bands of model outputs at theta: each output (an observable id, or a formula over model
         symbols such as 'S1' or 'S1 + S2') at each time (inf: the steady state) in a condition, optionally started from
         the steady state of a pre-equilibration condition. method 'linear': from a covariance of theta (cov; default
@@ -313,13 +313,15 @@ class Problem:
         derivatives; fast, exact for a model linear in its parameters. method 'ensemble': the outputs simulated at
         each parameter vector of `ensemble` (a BootstrapResult, whose converged replicates are used, or an array
         members x parameters on the parameter scales), with their median and percentile interval; valid for
-        nonlinear models. Bands of the model output, without measurement noise. Computed by the library (C:
-        fitCreatePrediction). Returns PredictionBands."""
+        nonlinear models. Bands of the model output, without measurement noise. dof: for method 'linear' when the
+        measurement error was estimated from the same data, its degrees of freedom (measurements less estimated
+        parameters): z is then Student's t quantile rather than the normal one (see fisher). Computed by the library
+        (C: fitCreatePrediction). Returns PredictionBands."""
         outputs = [outputs] if isinstance(outputs, str) else list(outputs)
         times = np.atleast_1d(np.asarray(times, dtype=float))
         points = [(condition, preequilibration or '', o, float(t)) for t in times for o in outputs]
         return _bands(self, self._p.prediction(points), self._theta(theta), times, outputs, method, level, cov, ensemble,
-                      'time')
+                      'time', dof)
 
     def plot_residuals(self, theta, standardized=True, kind='time', ax=None):
         """Plot the residuals at theta, one colour per observable: kind 'time' (against time; steady-state
@@ -390,9 +392,14 @@ class Problem:
                               str(method))
         return BootstrapResult(scales=self.scales, **d)
 
-    def fisher(self, theta, level=0.95):
-        """Fisher-information (Wald) intervals at theta, from the Gauss-Newton Hessian J^T J of the residuals."""
-        d = self._p.fisher(self._theta(theta), float(level))
+    def fisher(self, theta, level=0.95, dof=None):
+        """Fisher-information (Wald) intervals at theta, from the Gauss-Newton Hessian J^T J of the residuals: the
+        estimate +/- a multiplier times its standard error. With the measurement errors known (dof None), the
+        multiplier is the normal quantile (1.96 at 95%). When an error was estimated from the same data, give dof,
+        its degrees of freedom (measurements less estimated parameters): the multiplier is then Student's t quantile
+        (2.26 at 95% for 9), which keeps the intervals at their confidence level although the error is uncertain
+        too. fit_model does this itself (ModelFit.dof)."""
+        d = self._p.fisher(self._theta(theta), float(level), None if dof is None else float(dof))
         return FisherResult(scales=self.scales, **d)
 
 
@@ -751,9 +758,11 @@ def fit_model(model, data, params, sigma=None, n_starts=10, seed=0, level=0.95, 
       estimate one common error from the scatter of the data around the fit, as lmfit and scipy's
       curve_fit do: sqrt(SSR / (n - k)) for n data points and k parameters. The confidence intervals use
       it, and so does the returned problem (result.problem): its objective, fisher, profile and bootstrap
-      all use the estimated error. Like lmfit and curve_fit, intervals then treat the estimated error as
-      known; with few data points they are somewhat too narrow, since the error was estimated from the
-      same data. With no more data points than parameters (n <= k) there is no estimate: sigma is NaN, and
+      all use the estimated error. Since the error is estimated from the same data, the Fisher intervals and
+      the linear prediction bands use Student's t multiplier with n - k degrees of freedom (result.dof)
+      rather than the normal one (unlike lmfit and curve_fit, whose intervals treat the estimated error as
+      known and come out somewhat too narrow with few data points); with sigma given they use the normal
+      multiplier. With no more data points than parameters (n <= k) there is no estimate: sigma is NaN, and
       so is everything scaled by it (intervals, fisher's sd, bounds and covariance, stderr, standardized
       residuals, prediction bands).
     - `n_starts`, `seed`: starting points of the multistart fit and the random seed choosing them; with a global method,
@@ -851,10 +860,11 @@ def fit_model(model, data, params, sigma=None, n_starts=10, seed=0, level=0.95, 
 
     ids = [r[0] for r in rows]
 
-    def intervals_of(q, theta):
-        """Fisher intervals when q is a least-squares problem, else profile intervals of the model parameters."""
+    def intervals_of(q, theta, dof=None):
+        """Fisher intervals when q is a least-squares problem (with Student's t for dof degrees of freedom when the
+        error was estimated from the data), else profile intervals of the model parameters."""
         if q.least_squares:
-            f = q.fisher(theta, level)
+            f = q.fisher(theta, level, dof)
             return f, None, {i: (float(lo), float(hi)) for i, lo, hi in zip(f.ids, f.lower_linear, f.upper_linear)}, \
                 dict(zip(f.ids, f.identifiable))
         pr = q.profile(theta, level=level, params=ids, threads=threads)
@@ -907,7 +917,8 @@ def fit_model(model, data, params, sigma=None, n_starts=10, seed=0, level=0.95, 
         sig, ssr_out = sigma, None
         k_ic, log_l = k, result.log_likelihood
     aic, aicc, bic = _information(log_l, k_ic, n)
-    fi, prof, intervals, ident = intervals_of(p, best)
+    dof = float(n - k) if estimate and n > k else None
+    fi, prof, intervals, ident = intervals_of(p, best, dof)
     if estimate and not np.isfinite(sig):
         # no error estimate (n <= k): intervals computed at sigma = 1 would have an arbitrary scale, and so would the
         # Fisher sd, bounds and covariance (hence stderr and the linear bands); x, corr and identifiable do not
@@ -917,11 +928,13 @@ def fit_model(model, data, params, sigma=None, n_starts=10, seed=0, level=0.95, 
     values = p.to_linear(best)
     return ModelFit(values=values, intervals=intervals, identifiable=ident,
                          sigma=sig, sigma_estimated=estimate, n_data=n, level=level, problem=p, result=result, fisher=fi,
-                         sbml=sbml, x_values=times, x=x, data=cols, k=k_ic, aic=aic, aicc=aicc, bic=bic, profile=prof)
+                         sbml=sbml, x_values=times, x=x, data=cols, k=k_ic, aic=aic, aicc=aicc, bic=bic, profile=prof,
+                         dof=dof)
 
 
-def _bands(problem, pred, theta, xs, outputs, method, level, cov, ensemble, xlabel):
-    """PredictionBands from a core prediction whose points are every output at every x (x-major)."""
+def _bands(problem, pred, theta, xs, outputs, method, level, cov, ensemble, xlabel, dof=None):
+    """PredictionBands from a core prediction whose points are every output at every x (x-major); dof: Student's t
+    multiplier for a linear band when the error was estimated (None: normal)."""
     nx, no = len(xs), len(outputs)
     if method == 'linear':
         if cov is None:
@@ -930,7 +943,7 @@ def _bands(problem, pred, theta, xs, outputs, method, level, cov, ensemble, xlab
                                  "with a bootstrap)")
             cov = problem.fisher(theta, level).cov
         cov = np.ascontiguousarray(cov, dtype=float)
-        b = np.asarray(pred.linear(theta, cov.ravel(), float(level))).reshape(nx, no, 4)
+        b = np.asarray(pred.linear(theta, cov.ravel(), float(level), None if dof is None else float(dof))).reshape(nx, no, 4)
         return PredictionBands(x=np.asarray(xs), outputs=outputs, value=b[:, :, 0], lower=b[:, :, 2], upper=b[:, :, 3],
                                sd=b[:, :, 1], method='linear', level=level, xlabel=xlabel)
     if method in ('ensemble', 'bootstrap'):
@@ -1037,7 +1050,9 @@ class ModelFit:
     open); identifiable: {id: bool}; sigma: the measurement error used (estimated when sigma_estimated); problem,
     result: the full Problem and FitResult behind it; fisher or profile: the FisherResult (least-squares fits) or
     ProfileResult (fits with the error estimated alongside priors, or with non-normal priors) the intervals come
-    from, the other None.
+    from, the other None; dof: when the error was estimated from the data after the fit, its degrees of freedom
+    n - k, behind the Student's t multiplier of the Fisher intervals and linear bands (None when sigma was given:
+    the normal multiplier). To compute such intervals again from result.problem, pass dof=r.dof to fisher.
     """
     values: dict
     intervals: dict
@@ -1060,6 +1075,7 @@ class ModelFit:
     sigma_joint: bool = False
     x: str = 'time'
     bootstrap_result: object = None  # the bootstrap behind prediction_bands(method='bootstrap'), once made
+    dof: object = None  # degrees of freedom of an error estimated from the data (n - k), behind the t multiplier
 
     @property
     def times(self):
@@ -1171,7 +1187,7 @@ class ModelFit:
             if self.fisher is None:
                 raise ValueError("this fit's intervals are profile intervals (no Fisher covariance): use "
                                  "method='bootstrap'")
-            return _bands(self.problem, pred, best, xs, names, 'linear', level, self.fisher.cov, None, self.x)
+            return _bands(self.problem, pred, best, xs, names, 'linear', level, self.fisher.cov, None, self.x, self.dof)
         if method == 'bootstrap':
             b = self.bootstrap_result
             # reused for the same n_bootstrap and seed (a result set by hand carries no seed: reused by size)

@@ -16,7 +16,7 @@
 //! Both are confidence bands of the model output, not prediction intervals for new measurements (no noise added).
 use rayon::prelude::*;
 
-use super::optimize::normal_quantile;
+use super::optimize::interval_multiplier;
 use super::problem::{Measurement, ObservableDef, Problem, ProblemDef, Scale, Noise, Value};
 
 /// One requested point: an output (an observable id of the problem, or a formula over model symbols) in a condition
@@ -91,10 +91,16 @@ impl Prediction {
 
     /// Linearized bands at theta from `cov`, a covariance of theta (n x n row-major, on the parameter scales).
     pub fn linear(&self, theta: &[f64], cov: &[f64], level: f64) -> Result<Vec<LinearBand>, String> {
+        self.linear_dof(theta, cov, level, None)
+    }
+
+    /// As `linear`, with Student's t multiplier for `dof` degrees of freedom when the measurement error behind `cov`
+    /// was estimated from the same data (see `fisher_dof`); None gives the normal multiplier.
+    pub fn linear_dof(&self, theta: &[f64], cov: &[f64], level: f64, dof: Option<f64>) -> Result<Vec<LinearBand>, String> {
         let n = self.n_free();
         if cov.len() != n * n { return Err(format!("covariance: expected {n} x {n} values, got {}", cov.len())); }
         if !(level > 0.0 && level < 1.0) { return Err("level must be in (0, 1)".into()); }
-        let z = normal_quantile(0.5 + 0.5 * level);
+        let z = interval_multiplier(level, dof);
         let (y, dy) = self.values_sens(theta)?;
         Ok(y.iter().enumerate().map(|(i, &v)| {
             let g = &dy[i * n..(i + 1) * n];

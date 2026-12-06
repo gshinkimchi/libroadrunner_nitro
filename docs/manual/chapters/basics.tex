@@ -350,8 +350,9 @@ Turned around, the range from 1.96 standard errors below the estimate to 1.96 ab
 with the measurement error estimated from the scatter of the points about the line,
 $s = \sqrt{S/(n-2)} = 0.69$ (dividing by $n - 2$ because two parameters were estimated from the same data),
 the slope is $b = 0.86$ with standard error 0.066, and its 95\% confidence interval runs from 0.73 to 0.99. It
-contains the true slope, 0.8. (With few measurements and an estimated error, an interval computed this way is
-slightly too narrow.) An interval computed from the curvature in this way is called a \emph{Fisher} interval,
+contains the true slope, 0.8. (With few measurements and an estimated error, an interval computed with 1.96 is
+slightly too narrow. Section~\ref{sec:curveband} explains why, and the larger multiplier that corrects it: here it
+widens the interval to 0.71 to 1.01.) An interval computed from the curvature in this way is called a \emph{Fisher} interval,
 or a \emph{Wald} interval; section~\ref{sec:fisher} describes how roadrunner\_nitro computes it for any model.
 
 \paragraph{Beyond the straight line.} The same reasoning applies to any model: a sharply curved landscape means
@@ -431,7 +432,21 @@ degrees of freedom & 2 & 5 & 9 & 20 & 50 & 100 & many \\
 
 The difference is not academic. In 10\,000 repetitions of the experiment, each with new noise and its own estimated $s$, the band with the
 multiplier 2.26 held the true line at $x = 5$ in 94.8\% of them; with 1.96, in only 91.5\%. This is the ``slightly
-too narrow'' of section~\ref{sec:stderr}, and the parameter intervals there can be corrected in the same way.
+too narrow'' of section~\ref{sec:stderr}, and the parameter intervals are corrected in the same way: the slope's
+95\% interval becomes $0.86 \pm 2.26 \times 0.066$, from 0.71 to 1.01, rather than 0.73 to 0.99.
+
+The rule is therefore:
+\begin{itemize}
+  \item \textbf{the measurement error is known} (given with the data, or measured separately): the multiplier is
+        1.96 (at 95\%), since nothing about the noise had to be estimated;
+  \item \textbf{the measurement error was estimated from the same data}: the multiplier is Student's $t$ with
+        $n - k$ degrees of freedom, larger than 1.96 with few data points and close to it with many.
+\end{itemize}
+roadrunner\_nitro follows it. \code{fit\_model} knows whether it estimated the error, and its intervals and bands
+(section~\ref{sec:bands}) use $t$ when it did; \code{result.dof} holds the degrees of freedom. The lower-level
+\code{Problem.fisher} and \code{Problem.prediction\_bands} cannot know where an error given to them came from, so
+they use 1.96 unless given the degrees of freedom, \code{dof=}. Many fitting programs use 1.96 whether the error
+was known or estimated, and their intervals are then somewhat too narrow with few data points.
 
 \paragraph{One point at a time.} The band holds the true value at each $x$ with 95\% confidence. That is not the
 same as holding the whole true line, everywhere at once: in the repeated experiments the whole true line lay inside
@@ -446,11 +461,26 @@ together. The two add as variances,
 \[
   \text{standard error of a new measurement at } x = \sqrt{\mathrm{SE}(x)^2 + s^2} \, ,
 \]
-and the \emph{95\% prediction interval} is the fitted value plus or minus the same multiplier times this. At $x = 5$
-it is $\pm 1.64$, against $\pm 0.47$ for the line (figure~\ref{fig:basicsband}, light shading); in the repeated
-experiments, 95.1\% of new measurements at $x = 5$ fell inside it. More measurements make the confidence band
+and the \emph{95\% prediction interval} is the fitted value plus or minus the same multiplier as for the band times
+this: 2.26 here, since $s$ was estimated (1.96 if $\sigma$ were known).
+
+At $x = 5$, for example, the two widths work out as follows. The centre of the data is $\bar{x} = 5$, so the slope
+term of $\mathrm{SE}(x)$ is zero there, and the line's standard error is
+\[
+  \mathrm{SE}(5) = s \sqrt{1/n} = 0.693 \times \sqrt{1/11} = 0.209 \, ,
+\]
+which makes the confidence band $\pm\, 2.26 \times 0.209 = \pm 0.47$. A new measurement adds the noise, $s = 0.693$:
+\[
+  \sqrt{\mathrm{SE}(5)^2 + s^2} = \sqrt{0.209^2 + 0.693^2} = \sqrt{0.044 + 0.480} = 0.724 \, ,
+\]
+which makes the prediction interval $\pm\, 2.26 \times 0.724 = \pm 1.64$ (figure~\ref{fig:basicsband}, light shading).
+Nearly all of the difference is the noise: its variance, 0.480, is more than ten times the line's, 0.044, so the
+prediction interval is only a little wider than $2.26 \times s = 1.57$. Unless the line is poorly known, the
+measurement noise sets the width of a prediction interval. In the repeated experiments, 95.1\% of new measurements
+at $x = 5$ fell inside it. More measurements make the confidence band
 narrower and narrower, but not the prediction interval: however well the line is known, the noise remains, and the
-interval never gets narrower than about $\pm 1.96\,\sigma$.
+interval never gets narrower than about $\pm 1.96\,\sigma$, the limit with very many measurements, where the line is
+known almost exactly and the multiplier has come down to 1.96.
 
 \paragraph{Any model.} For a model with several parameters $\theta$ the reasoning is the same. The model's value at
 $x$ depends on every parameter. How much it changes with each is its \emph{sensitivity}, the vector
@@ -463,7 +493,9 @@ which for the straight line, with $g = (1, x)$, gives the formula above. As for 
 exact for a model linear in its parameters and an approximation otherwise: good when the parameters are precisely
 estimated, poor when the landscape is lopsided (figure~\ref{fig:modelslice}) or a parameter is poorly determined.
 The \emph{bootstrap} then gives a better band: refit the model to many simulated data sets and take, at each $x$, the
-middle 95\% of the fitted curves. It needs no multiplier, and can be uneven on the two sides of the curve.
+middle 95\% of the fitted curves. It needs no multiplier, and can be uneven on the two sides of the curve. It does
+share one weakness of the 1.96 band, though: when the error was estimated, the simulated data sets are made with the
+estimated error as if it were exact, so with few data points the bootstrap band too is slightly narrow.
 Section~\ref{sec:bands} shows how to compute both kinds of band with roadrunner\_nitro.
 
 \section{Fitting the noise}

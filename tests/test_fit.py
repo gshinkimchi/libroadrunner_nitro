@@ -414,7 +414,31 @@ def test_fit_model_plus_minus():
     lo, hi = g.intervals['k1']
     assert f'+/- {0.5 * (hi - lo):.2g}' in line
     assert g.stderr['k1'] == pytest.approx(g.fisher.sd[0], rel=1e-12)
-    assert g.stderr['k1'] == pytest.approx(0.5 * (hi - lo) / 1.959964, rel=1e-5)
+    # the error was estimated from the 10 points: Student's t with 10 - 2 degrees of freedom, not 1.96
+    from scipy import stats
+    assert g.dof == 8
+    assert g.stderr['k1'] == pytest.approx(0.5 * (hi - lo) / stats.t.ppf(0.975, 8), rel=1e-5)
+
+
+def test_t_multiplier_when_the_error_is_estimated():
+    """An error estimated from the data: intervals and linear bands use Student's t (n - k degrees of freedom); an
+    error given: the normal 1.96. The covariance is the same either way."""
+    from scipy import stats
+    data = {'time': T10, 'S1': Y10}
+    est = fit.fit_model(SIMPLE, data, {'k1': (0, 5, 1), 'k2': (0, 5, 1)})
+    giv = fit.fit_model(SIMPLE, data, {'k1': (0, 5, 1), 'k2': (0, 5, 1)}, sigma=est.sigma)
+    assert est.dof == 8 and giv.dof is None
+    np.testing.assert_allclose(est.fisher.cov, giv.fisher.cov, rtol=1e-6)
+    t, z = stats.t.ppf(0.975, 8), stats.norm.ppf(0.975)
+    for r, q in ((est, t), (giv, z)):
+        lo, hi = r.intervals['k1']
+        assert 0.5 * (hi - lo) == pytest.approx(q * r.fisher.sd[0], rel=1e-6)
+        b = r.prediction_bands(points=11)
+        np.testing.assert_allclose(b.upper - b.value, q * b.sd, rtol=1e-6, atol=1e-12)
+    # the problem's own fisher: normal unless told the degrees of freedom
+    th = est.result.best
+    assert est.problem.fisher(th).upper[0] - th[0] == pytest.approx(z * est.fisher.sd[0], rel=1e-6)
+    assert est.problem.fisher(th, dof=est.dof).upper[0] - th[0] == pytest.approx(t * est.fisher.sd[0], rel=1e-6)
 
 
 def test_fit_model_x_formula():
@@ -506,11 +530,11 @@ def test_priors():
 
 
 def test_fit_model_problem_carries_the_estimated_error():
-    # sigma estimated: the returned problem uses s_hat, so its Fisher intervals are the printed ones, and its
-    # objective is that of a problem built with sigma = s_hat
+    # sigma estimated: the returned problem uses s_hat, so its Fisher intervals, with the fit's degrees of freedom,
+    # are the printed ones, and its objective is that of a problem built with sigma = s_hat
     r = fit.fit_model(SIMPLE, {'time': T10, 'S1': Y10}, ['k1', 'k2'])
     best = r.result.best
-    fi = r.problem.fisher(best, r.level)
+    fi = r.problem.fisher(best, r.level, dof=r.dof)
     for k, i in enumerate(fi.ids):
         assert (fi.lower_linear[k], fi.upper_linear[k]) == pytest.approx(r.intervals[i], rel=1e-12)
     np.testing.assert_allclose(r.fisher.sd, fi.sd, rtol=1e-12)
@@ -524,7 +548,9 @@ def test_fit_model_problem_carries_the_estimated_error():
     # the fit's objective values are on the same footing
     assert r.result.best_value == pytest.approx(r.problem.objective(best), rel=1e-9)
     assert r.result.problem is r.problem and r.sigma_estimated
-    # a profile of the returned problem gives intervals close to the Fisher ones (k1, k2 nearly linear here)
+    # a profile of the returned problem (which holds sigma at s_hat, as if known) gives intervals close to the
+    # Fisher ones with the normal multiplier (k1, k2 nearly linear here)
+    fi = r.problem.fisher(best, r.level)
     pr = r.problem.profile(best)
     for k, i in enumerate(fi.ids):
         lo, hi = pr.intervals[i]

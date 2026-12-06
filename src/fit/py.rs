@@ -1,7 +1,7 @@
 //! Python binding of the fitting core: `roadrunner_nitro.core.FitProblem`. The public, documented layer is
 //! python/roadrunner_nitro/fit.py; this class takes and returns plain values and numpy arrays.
 use super::global::{Global, GlobalOptions};
-use super::optimize::{fisher, fit_observed, FitOptions, Method};
+use super::optimize::{fisher_dof, fit_observed, FitOptions, Method};
 use super::bootstrap::{bootstrap, BootstrapOptions, Kind};
 use super::predict::{PredPoint, Prediction};
 use super::profile::{profile, ProfileOptions};
@@ -380,12 +380,13 @@ impl PyFitProblem {
         Ok((e.nllh - e.prior, e.prior))
     }
 
-    /// Fisher-information (Wald) intervals at theta: a dict of x, sd, lower, upper, identifiable, cov, corr.
-    #[pyo3(signature = (theta_, level=0.95))]
-    fn fisher<'py>(&mut self, py: Python<'py>, theta_: PyReadonlyArray1<f64>, level: f64) -> PyResult<Bound<'py, PyDict>> {
+    /// Fisher-information (Wald) intervals at theta: a dict of x, sd, lower, upper, identifiable, cov, corr. With dof,
+    /// the interval multiplier is Student's t with that many degrees of freedom (an estimated error), else normal.
+    #[pyo3(signature = (theta_, level=0.95, dof=None))]
+    fn fisher<'py>(&mut self, py: Python<'py>, theta_: PyReadonlyArray1<f64>, level: f64, dof: Option<f64>) -> PyResult<Bound<'py, PyDict>> {
         let p = self.get()?;
         let t = theta(p, theta_)?;
-        let f = py.detach(|| fisher(p, &t, level)).map_err(rerr)?;
+        let f = py.detach(|| fisher_dof(p, &t, level, dof)).map_err(rerr)?;
         let n = f.x.len();
         let d = PyDict::new(py);
         d.set_item("ids", f.ids)?;
@@ -450,11 +451,13 @@ impl PyFitPrediction {
         Ok((arr(py, y, &[m])?, arr(py, dy, &[m, n])?))
     }
 
-    /// Linearized bands: [points, 4] of value, sd, lower, upper, from cov [n, n] (a covariance of theta).
-    fn linear<'py>(&self, py: Python<'py>, theta_: PyReadonlyArray1<f64>, cov: PyReadonlyArray1<f64>, level: f64) -> PyResult<Bound<'py, PyAny>> {
+    /// Linearized bands: [points, 4] of value, sd, lower, upper, from cov [n, n] (a covariance of theta). With dof,
+    /// Student's t multiplier (an estimated error), else normal.
+    #[pyo3(signature = (theta_, cov, level, dof=None))]
+    fn linear<'py>(&self, py: Python<'py>, theta_: PyReadonlyArray1<f64>, cov: PyReadonlyArray1<f64>, level: f64, dof: Option<f64>) -> PyResult<Bound<'py, PyAny>> {
         let t = theta(&self.p.problem, theta_)?;
         let c: Vec<f64> = cov.as_array().iter().copied().collect();
-        let b = py.detach(|| self.p.linear(&t, &c, level)).map_err(verr)?;
+        let b = py.detach(|| self.p.linear_dof(&t, &c, level, dof)).map_err(verr)?;
         let m = b.len();
         arr(py, b.into_iter().flatten().collect(), &[m, 4])
     }
