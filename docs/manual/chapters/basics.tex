@@ -123,6 +123,56 @@ differs between measurements, depends on the measured value, or follows another 
 follow a Laplace distribution, for example, it becomes the sum of the absolute residuals. Section~\ref{sec:sigma}
 explains how the size of the error, $\sigma$, is given or estimated.
 
+\paragraph{When $\sigma$ is not known.} So far $\sigma$ was taken as known. Often it is not: the data come without
+error estimates. It can then be estimated from the same data, as one more parameter of the fit, using the same
+likelihood. The first term of $-\ln L$ is now no longer a constant, and it matters, because the two terms pull in
+opposite directions (figure~\ref{fig:basicssigma}). The second term, $S/(2\sigma^2)$, gets smaller as $\sigma$ grows:
+the larger the error is assumed to be, the less surprising any misfit becomes. On its own, it could be made as small
+as we like by making $\sigma$ huge, which amounts to claiming that the data are so noisy that any line fits them. The
+first term, $\frac{n}{2}\ln(2\pi\sigma^2)$, does the opposite and rises with $\sigma$. A wide normal distribution
+spreads its probability thinly, so claiming more noise than the data show makes the data we did observe less
+probable. The best $\sigma$ balances the two. Setting the derivative of $-\ln L$ with respect to $\sigma$ to zero,
+$n/\sigma - S/\sigma^3 = 0$, gives
+\[
+  \sigma^2 = \frac{S}{n} \, ,
+\]
+the mean squared residual: the error is estimated as the typical size of the residuals. For the straight line,
+$S = 4.32$ and $n = 11$, so $\sigma = 0.63$, at the lowest point of figure~\ref{fig:basicssigma}. Nothing about the
+noise has to be assumed; the scatter of the data about the fit decides it.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.8\textwidth]{basics_sigma}
+\caption{The negative log-likelihood of the straight line at its best fit, as a function of $\sigma$. The misfit term
+$S/(2\sigma^2)$ falls as $\sigma$ grows, and the term $\frac{n}{2}\ln(2\pi\sigma^2)$ rises. Their sum is lowest at
+$\sigma = \sqrt{S/n} = 0.63$.}
+\label{fig:basicssigma}
+\end{figure}
+
+\paragraph{The same line either way.} When one $\sigma$ is shared by all the measurements, its value does not change
+which line is best: whatever $\sigma$ is, $S/(2\sigma^2)$ is smallest where $S$ is smallest. That is why many books,
+and much fitting software, simply minimise the sum of squares, which is the same as taking $\sigma = 1$, and estimate
+the error afterwards from the residuals, as $s = \sqrt{S/(n - k)}$ with $k$ the number of fitted parameters. Here
+that is $\sqrt{4.32/9} = 0.69$ (section~\ref{sec:stderr}). The two estimates differ only in dividing by $n$ or by
+$n - k$. Dividing by $n$, as maximum likelihood does, gives an error that is slightly too small on average, because
+the fitted line lies closer to the data than the true line does; dividing by $n - k$ corrects for this
+(section~\ref{sec:curveband} shows a consequence for bands).
+
+\paragraph{When the two approaches differ.} The order does not matter when there is a single $\sigma$. But often
+there is not. The error may grow with the measured value, two labs or instruments may each have their own error, or
+several measured quantities may be on different scales. Then the errors weigh the measurements against each other,
+and fitting with $\sigma = 1$ first would weigh them wrongly and move the parameters. Estimating the errors together
+with the parameters, in one likelihood, handles all these cases in the same way. Section~\ref{sec:sigma} shows how
+to give the error, or have it estimated, with roadrunner\_nitro.
+
+\paragraph{Perfect data.} If the model passes exactly through every point, as with data simulated without noise,
+then $S = 0$ and the best $\sigma$ is 0. There $-\ln L$ has no lowest point: it falls without limit as $\sigma$
+shrinks, and the standard errors of the parameters shrink to 0 with it. Estimates of uncertainty from such data
+mean nothing. Fitting software keeps an estimated $\sigma$ above a small lower limit, so it never divides by zero,
+but the honest remedy is to give the data a realistic error. For the same reason, a measurement given a standard
+deviation of 0 claims to be exact and cannot be weighed against the others: give it a realistic error, or leave it
+out.
+
 \section{The fitting landscape}
 \label{sec:landscape}
 

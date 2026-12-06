@@ -525,7 +525,8 @@ plots.
 The intervals say how precisely each parameter can be estimated from the data. A \emph{prediction band} carries that uncertainty
 over to the model's output: at each time, the range the fitted curve could take given what the data say about
 the parameters. It answers questions the intervals cannot answer directly, such as how well the model predicts
-\code{S1} at a time where nothing was measured. For the first fit:
+\code{S1} at a time where nothing was measured. Section~\ref{sec:curveband} explains how a band is worked out and how
+to read it; this section shows how to compute one. For the first fit:
 
 \begin{lstlisting}[language=Python]
 bands = result.prediction_bands()   # 95% bands of each measured quantity
@@ -586,7 +587,8 @@ curve.
 \paragraph{When the error is estimated,} as in this fit, the band is slightly too narrow with few data points,
 because it treats the estimated error as exact (as the intervals do; section~\ref{sec:sigma}). In a test over
 1000 simulated data sets like this one (10 points, 2 parameters), 95\% bands held the true curve 95.1\% of the
-time when the error was known and 91.5\% when it was estimated.
+time when the error was known and 91.5\% when it was estimated. Section~\ref{sec:curveband} explains why, and how
+a larger multiplier, from Student's $t$ distribution, corrects it.
 
 \section{Fitting a function}
 \label{sec:function}
