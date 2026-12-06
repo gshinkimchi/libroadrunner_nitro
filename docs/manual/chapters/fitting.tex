@@ -303,7 +303,9 @@ model's values, or the starting values given, are the first starting point.
 
 The confidence intervals depend on the size of the measurement error (its standard deviation). Unless you give
 it, one error is estimated from the scatter of the data around the fit, as \code{scipy.optimize.curve\_fit}
-and lmfit do. To give it:
+and lmfit do. With priors it is instead estimated together with the parameters (section~\ref{sec:shortpriors}).
+Section~\ref{sec:likelihood} explains both ways, and why they give the same fit when there is one error. To give
+it:
 
 \begin{lstlisting}[language=Python]
 fit.fit_model(model, data, ['k1', 'k2'], sigma=0.5)                       # every column

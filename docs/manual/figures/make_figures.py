@@ -203,6 +203,33 @@ def basics_line():
     save('basics_line')
 
 
+def basics_sigma():
+    """Section 2.2: estimating the measurement error. For the straight line at its best fit, the two terms of the
+    negative log-likelihood against sigma, and their sum, which is lowest at sigma = sqrt(S/n)."""
+    x, y = line_data()
+    n = x.size
+    b, a = np.polyfit(x, y, 1)
+    S = float(((y - a - b * x) ** 2).sum())
+    sig = np.linspace(0.25, 2.0, 400)
+    first = n / 2 * np.log(2 * np.pi * sig ** 2)
+    second = S / (2 * sig ** 2)
+    best = np.sqrt(S / n)
+    plt.plot(sig, first, color='C1', lw=1.4, label=r'$\frac{n}{2}\ln(2\pi\sigma^2)$: rises with $\sigma$')
+    plt.plot(sig, second, color='C2', lw=1.4, label=r'$S/(2\sigma^2)$: falls with $\sigma$')
+    plt.plot(sig, first + second, color='C0', lw=2.0, label=r'$-\ln L$, their sum')
+    plt.axvline(best, color='0.4', lw=1, ls='--')
+    plt.annotate(f'lowest at $\\sigma = \\sqrt{{S/n}} = {best:.2f}$', (best, n / 2 * np.log(2 * np.pi * best ** 2) + S / (2 * best ** 2)),
+                 xytext=(best + 0.25, 3), fontsize=8, arrowprops=dict(arrowstyle='->', color='0.3'))
+    plt.ylim(-5, 40)
+    plt.xlabel(r'$\sigma$')
+    plt.ylabel('contribution to $-\\ln L$')
+    plt.legend(fontsize=8, loc='upper right')
+    lnl = lambda s: n / 2 * np.log(2 * np.pi * s ** 2) + S / (2 * s ** 2)
+    print(f'  sigma: S = {S:.4f}, n = {n}, sqrt(S/n) = {best:.4f}, sqrt(S/(n-2)) = {np.sqrt(S / (n - 2)):.4f}; '
+          f'-ln L at 0.3, best, 1.5: {lnl(0.3):.2f}, {lnl(best):.2f}, {lnl(1.5):.2f}')
+    save('basics_sigma', (6.0, 3.4))
+
+
 def basics_landscape_1d():
     """Section 2.3: the straight line's one-dimensional landscape. Left, the data with lines of three slopes
     (intercept fixed at its best value); right, the sum of squares against the slope, a parabola, with the three
@@ -831,6 +858,7 @@ if __name__ == '__main__':
         sys.exit()
     basics_normal()
     basics_line()
+    basics_sigma()
     basics_landscape_1d()
     basics_model_slice()
     basics_landscape_line_3d()
