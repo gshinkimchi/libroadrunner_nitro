@@ -101,3 +101,34 @@ def test_plots():
     s.plot_corner()
     assert 'credible intervals' in repr(s)
     plt.close('all')
+
+
+def test_laplace_closed_form_and_fit_model():
+    q, mean, cov = linear_problem()
+    lap = q.laplace()  # fits first
+    np.testing.assert_allclose(lap.x, mean, rtol=1e-5, atol=1e-7)
+    np.testing.assert_allclose(lap.cov, cov, rtol=1e-5)
+    assert lap.positive_definite and not lap.poorly_determined
+    np.testing.assert_allclose(lap.lower, mean - 1.959964 * np.sqrt(np.diag(cov)), rtol=1e-5)
+    draws = lap.samples(20000, seed=1)
+    np.testing.assert_allclose(np.cov(draws.T), cov, rtol=0.05)
+    r = fit.fit_model(FRONT, {'time': T, 'S1': S1}, ['k1', 'k2'])
+    lr = r.laplace()
+    assert lr.ids == ['k1', 'k2', 'sigma']
+    # near the fit's intervals (which use Student's t and sigma fixed, hence not equal)
+    for i in ('k1', 'k2'):
+        lo, hi = r.intervals[i]
+        llo, lhi = lr.intervals_linear[i]
+        assert abs(llo - lo) < 0.25 * (hi - lo) and abs(lhi - hi) < 0.25 * (hi - lo)
+
+
+def test_sample_warns_about_poorly_determined_parameters():
+    q = fit.Problem(sbml('a = 1; b = 2'))
+    q.add_parameter('a', 'lin', 0.1, 10, 1.0)
+    q.add_parameter('b', 'lin', 0.1, 10, 2.0)
+    q.add_condition('c')
+    q.add_observable('y', 'a*b*time', '0.1')
+    q.add_measurements('c', 'y', [1.0, 2.0, 3.0], [2.0, 4.0, 6.0])
+    with pytest.warns(UserWarning, match='poorly determined'):
+        s = q.sample(n=500, chains=2, start=[[1.0, 2.0]], seed=1)
+    assert s.poorly_determined == ['a', 'b'] and 'poorly determined' in repr(s)

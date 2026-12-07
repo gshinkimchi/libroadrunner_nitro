@@ -5,6 +5,7 @@ use super::optimize::{fisher_dof, fit_observed, FitOptions, Method};
 use super::bootstrap::{bootstrap, BootstrapOptions, Kind};
 use super::predict::{PredPoint, Prediction};
 use super::profile::{profile, ProfileOptions};
+use super::laplace::laplace;
 use super::sample::{sample, ParamSummary, SampleOptions, SampleProgress, SampleState};
 use super::problem::{LazyProblem, Measurement, Noise, ObservableDef, ParamDef, Prior, Problem, ProblemDef, Scale, Value};
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1};
@@ -376,14 +377,15 @@ impl PyFitProblem {
     /// continues the run (pass it back as `state` for more iterations). starts: points on the parameter scales,
     /// cycled over the chains (empty: the nominal values); burn_in -1: Geweke's test.
     #[pyo3(signature = (n, chains=4, temperatures=6, max_temperature=1e3, adapt_ladder=true, burn_in=-1, thin=1, seed=0,
-                        threads=0, starts=vec![], level=0.95, hpd=false, callback=None, state=None))]
+                        threads=0, starts=vec![], level=0.95, hpd=false, callback=None, state=None, cov=None))]
     #[allow(clippy::too_many_arguments)]
     fn sample<'py>(&mut self, py: Python<'py>, n: usize, chains: usize, temperatures: usize, max_temperature: f64, adapt_ladder: bool,
                    burn_in: i64, thin: usize, seed: u64, threads: usize, starts: Vec<Vec<f64>>, level: f64, hpd: bool,
-                   callback: Option<Py<PyAny>>, state: Option<PyRef<'py, PySampleState>>) -> PyResult<(Bound<'py, PyDict>, PySampleState)> {
+                   callback: Option<Py<PyAny>>, state: Option<PyRef<'py, PySampleState>>, cov: Option<Vec<f64>>)
+                   -> PyResult<(Bound<'py, PyDict>, PySampleState)> {
         let p = self.get()?;
         let o = SampleOptions { n, chains, temperatures, max_temperature, adapt_ladder, burn_in: (burn_in >= 0).then_some(burn_in as usize),
-                                thin, seed, threads, start: starts, level, hpd };
+                                thin, seed, threads, start: starts, level, hpd, cov };
         let cb_err: Mutex<Option<PyErr>> = Mutex::new(None);
         let progress = |done: usize, total: usize, acc: f64| -> bool {
             let Some(cb) = &callback else { return false };
@@ -420,6 +422,25 @@ impl PyFitProblem {
         out.set_item("hpd", r.hpd)?;
         out.set_item("cancelled", r.cancelled)?;
         Ok((out, PySampleState { s: r.state }))
+    }
+
+    /// Laplace approximation at theta (fit::laplace): a dict of x, hessian, cov, sd, determined, poor_directions,
+    /// positive_definite.
+    fn laplace<'py>(&mut self, py: Python<'py>, theta_: PyReadonlyArray1<f64>) -> PyResult<Bound<'py, PyDict>> {
+        let p = self.get()?;
+        let t = theta(p, theta_)?;
+        let l = py.detach(|| laplace(p, &t)).map_err(verr)?;
+        let d = l.x.len();
+        let out = PyDict::new(py);
+        out.set_item("ids", l.ids)?;
+        out.set_item("x", arr(py, l.x, &[d])?)?;
+        out.set_item("hessian", arr(py, l.hessian, &[d, d])?)?;
+        out.set_item("cov", arr(py, l.cov, &[d, d])?)?;
+        out.set_item("sd", arr(py, l.sd, &[d])?)?;
+        out.set_item("determined", l.determined)?;
+        out.set_item("poor_directions", l.poor_directions)?;
+        out.set_item("positive_definite", l.positive_definite)?;
+        Ok(out)
     }
 
     /// (likelihood part, prior part) of the objective at theta: the negative log-likelihood of the data and the

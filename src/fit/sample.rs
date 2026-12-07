@@ -54,12 +54,16 @@ pub struct SampleOptions {
     pub level: f64,
     /// highest-density intervals instead of equal-tailed
     pub hpd: bool,
+    /// the posterior's approximate covariance (row-major d x d, estimation scales), e.g. the Laplace approximation's
+    /// at the optimum: the fixed proposal is (2.38^2 / d) times it and the adapted covariance starts from it (weighted
+    /// as PRIOR_DRAWS draws); None: a diagonal proposal of 1% of each parameter's range, learned from there
+    pub cov: Option<Vec<f64>>,
 }
 
 impl Default for SampleOptions {
     fn default() -> SampleOptions {
         SampleOptions { n: 10_000, chains: 4, temperatures: 6, max_temperature: 1e3, adapt_ladder: true, burn_in: None,
-                        thin: 1, seed: 0, threads: 0, start: vec![], level: 0.95, hpd: false }
+                        thin: 1, seed: 0, threads: 0, start: vec![], level: 0.95, hpd: false, cov: None }
     }
 }
 
@@ -73,8 +77,11 @@ pub struct Chain {
     /// running mean and sum of squared deviations (Welford) of the chain's states
     mean: Vec<f64>,
     m2: Vec<f64>,
-    /// the fixed proposal covariance (diagonal: 1% of each parameter's range, squared)
+    /// the fixed proposal's covariance (row-major d x d)
     cov0: Vec<f64>,
+    /// a starting estimate of the posterior covariance that the adapted one is pooled with, and its weight in draws
+    sigma0: Vec<f64>,
+    n0: f64,
     log_scale: f64,
     /// steps so far
     t: usize,
@@ -90,6 +97,8 @@ pub struct SampleState {
     pub chains: Vec<Vec<Chain>>,
     /// per ensemble: inverse temperatures, coldest (1) first
     pub betas: Vec<Vec<f64>>,
+    /// the hottest temperature, kept as given (1 / the hottest beta is not it to the last bit)
+    t_max: f64,
     /// per ensemble: the ladder's log-gap weights and running swap rates per adjacent pair
     ladder: Vec<Vec<f64>>,
     pub swap_rate: Vec<Vec<f64>>,
@@ -188,15 +197,24 @@ fn cholesky(a: &[f64], d: usize) -> Vec<f64> {
 const T_ADAPT: usize = 200;
 /// Share of steps that use the fixed proposal after that (Roberts and Rosenthal 2009): the chain can always move.
 const FIXED_SHARE: f64 = 0.05;
+/// Weight, in draws, of a given starting covariance in the adapted one.
+const PRIOR_DRAWS: f64 = 100.0;
 
 impl Chain {
-    fn new(p: &Problem, lb: &[f64], ub: &[f64], x: Vec<f64>, rng: Rng) -> Result<Chain, String> {
+    fn new(p: &Problem, lb: &[f64], ub: &[f64], x: Vec<f64>, rng: Rng, cov: Option<&[f64]>) -> Result<Chain, String> {
         let d = x.len();
         let (loglik, logprior) = target(p, lb, ub, &x)
             .ok_or_else(|| format!("the starting point {x:?} cannot be evaluated or lies outside the bounds"))?;
-        let cov0 = (0..d).map(|i| (1e-2 * (ub[i] - lb[i]).min(1e6)).powi(2).max(1e-12)).collect();
-        Ok(Chain { mean: x.clone(), m2: vec![0.0; d * d], cov0, x, loglik, logprior, log_scale: (2.38 / (d as f64).sqrt()).ln(), t: 0,
-                   proposed: 0, accepted: 0, rng })
+        let (cov0, sigma0, n0) = match cov {
+            Some(c) => (c.iter().map(|v| v * 2.38 * 2.38 / d as f64).collect(), c.to_vec(), PRIOR_DRAWS),
+            None => {
+                let mut c = vec![0.0; d * d];
+                for i in 0..d { c[i * d + i] = (1e-2 * (ub[i] - lb[i]).min(1e6)).powi(2).max(1e-12); }
+                (c, vec![0.0; d * d], 0.0)
+            }
+        };
+        Ok(Chain { mean: x.clone(), m2: vec![0.0; d * d], cov0, sigma0, n0, x, loglik, logprior, log_scale: (2.38 / (d as f64).sqrt()).ln(),
+                   t: 0, proposed: 0, accepted: 0, rng })
     }
 
     /// One Metropolis step at inverse temperature beta: the fixed proposal for the first T_ADAPT steps and a share
@@ -209,12 +227,13 @@ impl Chain {
         let adapted = self.t >= T_ADAPT && u_mix > FIXED_SHARE;
         let y: Vec<f64> = if adapted {
             let n = self.t as f64;
-            let cov: Vec<f64> = self.m2.iter().map(|v| v / (n - 1.0)).collect();
+            let cov: Vec<f64> = self.m2.iter().zip(&self.sigma0).map(|(v, s0)| (v + self.n0 * s0) / (n - 1.0 + self.n0)).collect();
             let l = cholesky(&cov, d);
             let s = self.log_scale.exp();
             (0..d).map(|i| self.x[i] + s * (0..=i).map(|k| l[i * d + k] * z[k]).sum::<f64>()).collect()
         } else {
-            (0..d).map(|i| self.x[i] + self.cov0[i].sqrt() * z[i]).collect()
+            let l = cholesky(&self.cov0, d);
+            (0..d).map(|i| self.x[i] + (0..=i).map(|k| l[i * d + k] * z[k]).sum::<f64>()).collect()
         };
         self.proposed += 1;
         let inside = y.iter().zip(lb.iter().zip(ub)).all(|(v, (lo, hi))| *v >= *lo && *v <= *hi);
@@ -277,15 +296,18 @@ pub fn sample(p: &Problem, o: &SampleOptions, resume: Option<SampleState>, progr
             }
             let starts = if o.start.is_empty() { vec![p.nominal()] } else { o.start.clone() };
             if let Some(s) = starts.iter().find(|s| s.len() != d) { return Err(format!("a starting point has {} values, expected {d}", s.len())); }
+            if o.cov.as_ref().is_some_and(|c| c.len() != d * d || c.iter().any(|v| !v.is_finite())) {
+                return Err(format!("the proposal covariance must be {d} x {d} finite values"));
+            }
             let w = vec![0.0; o.temperatures - 1];
             let mut chains = vec![];
             for c in 0..o.chains {
                 let x0: Vec<f64> = starts[c % starts.len()].iter().enumerate().map(|(i, &v)| v.clamp(lb[i], ub[i])).collect();
-                chains.push((0..o.temperatures).map(|k| Chain::new(p, &lb, &ub, x0.clone(), stream(o.seed, c * o.temperatures + k)))
+                chains.push((0..o.temperatures).map(|k| Chain::new(p, &lb, &ub, x0.clone(), stream(o.seed, c * o.temperatures + k), o.cov.as_deref()))
                     .collect::<Result<Vec<_>, _>>()?);
             }
             SampleState {
-                betas: vec![betas_of(&w, o.max_temperature); o.chains], ladder: vec![w; o.chains],
+                betas: vec![betas_of(&w, o.max_temperature); o.chains], ladder: vec![w; o.chains], t_max: o.max_temperature,
                 swap_rate: vec![vec![0.0; o.temperatures - 1]; o.chains],
                 swaps: (0..o.chains).map(|c| stream(o.seed ^ 0x5A5A_5A5A_5A5A_5A5A, c)).collect(),
                 iterations: 0, draws: vec![vec![]; o.chains], logpost: vec![vec![]; o.chains], evaluations: o.chains * o.temperatures,
@@ -294,7 +316,7 @@ pub fn sample(p: &Problem, o: &SampleOptions, resume: Option<SampleState>, progr
         }
     };
     let (nc, nt) = (st.chains.len(), st.chains[0].len());
-    let t_max = if nt > 1 { 1.0 / st.betas[0][nt - 1] } else { 1.0 };
+    let t_max = st.t_max;
     let mut cancelled = false;
     in_pool(o.threads, || {
         let every = (o.n / 100).max(1);
@@ -577,6 +599,38 @@ mod tests {
         for c in cov { assert!((0.93..=0.97).contains(&c), "coverage {c}"); }
     }
 
+    /// The Laplace approximation of a linear-Gaussian problem is its exact posterior covariance; sampling with it as
+    /// the starting proposal reproduces the posterior.
+    #[test]
+    fn laplace_is_exact_for_linear_gaussian_and_shapes_proposals() {
+        let (sig, ts): (f64, [f64; 6]) = (0.5, [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
+        let data: Vec<(f64, f64)> = ts.iter().map(|&t| (t, 0.7 + 0.4 * t + 0.3 * (1.3 * t + 0.5).sin())).collect();
+        let p = problem("a + b*time", vec![par("a", -50.0, 50.0, 1.0, normal_prior(1.0, 2.0)), par("b", -50.0, 50.0, 0.0, normal_prior(0.0, 1.0))], &data, sig);
+        let (mut p11, mut p12, mut p22) = (1.0 / 4.0, 0.0, 1.0);
+        for &(t, _) in &data { p11 += 1.0 / (sig * sig); p12 += t / (sig * sig); p22 += t * t / (sig * sig); }
+        let det = p11 * p22 - p12 * p12;
+        let exact = [p22 / det, -p12 / det, -p12 / det, p11 / det];
+        let l = crate::fit::laplace(&p, &[0.7, 0.45]).unwrap();
+        for k in 0..4 { assert!((l.cov[k] - exact[k]).abs() < 1e-6 * exact[0].abs(), "cov {k}: {} vs {}", l.cov[k], exact[k]); }
+        assert!(l.positive_definite && l.poor_directions == 0 && l.determined == vec![true, true]);
+        let o = SampleOptions { n: 6_000, chains: 4, temperatures: 1, seed: 4, start: vec![vec![0.7, 0.45]], cov: Some(l.cov.clone()), ..Default::default() };
+        let s = sample(&p, &o, None, None).unwrap();
+        assert!(s.flagged().is_empty());
+        for i in 0..2 { assert!((s.summary[i].sd / l.sd[i] - 1.0).abs() < 0.06, "sd {i}: {} vs {}", s.summary[i].sd, l.sd[i]); }
+    }
+
+    /// y = a b t determines only the product: one poorly determined direction, both parameters marked; the
+    /// covariance stays finite (capped at the bound ranges).
+    #[test]
+    fn laplace_marks_poorly_determined_parameters() {
+        let data: Vec<(f64, f64)> = [1.0, 2.0, 3.0].iter().map(|&t| (t, 2.0 * t)).collect();
+        let p = problem("a*b*time", vec![par("a", 0.1, 10.0, 1.0, None), par("b", 0.1, 10.0, 2.0, None)], &data, 0.1);
+        let l = crate::fit::laplace(&p, &[1.0, 2.0]).unwrap();
+        assert_eq!(l.poor_directions, 1);
+        assert_eq!(l.determined, vec![false, false]);
+        assert!(l.cov.iter().all(|v| v.is_finite()) && l.sd.iter().all(|&v| v <= 9.9 + 1e-9));
+    }
+
     /// y = a^2 t: a and -a fit equally well. Parallel tempering, started at +a, visits both modes about equally;
     /// plain adaptive Metropolis stays in the first.
     #[test]
@@ -654,11 +708,11 @@ end"),
     fn reproducible_across_threads_and_resume() {
         let data: Vec<(f64, f64)> = [0.0, 1.0, 2.0, 3.0].iter().map(|&t| (t, 1.0 + 0.5 * t)).collect();
         let p = problem("a + b*time", vec![par("a", -10.0, 10.0, 0.0, None), par("b", -10.0, 10.0, 0.0, None)], &data, 0.2);
-        let o = SampleOptions { n: 600, chains: 3, temperatures: 3, seed: 11, burn_in: Some(100), ..Default::default() };
+        let o = SampleOptions { n: 1200, chains: 3, temperatures: 4, seed: 11, burn_in: Some(100), ..Default::default() };
         let one = sample(&p, &SampleOptions { threads: 1, ..o.clone() }, None, None).unwrap();
         let four = sample(&p, &SampleOptions { threads: 4, ..o.clone() }, None, None).unwrap();
         assert_eq!(one.state.draws, four.state.draws);
-        let half = SampleOptions { n: 300, ..o.clone() };
+        let half = SampleOptions { n: 600, ..o.clone() };
         let a = sample(&p, &half, None, None).unwrap();
         let b = sample(&p, &half, Some(a.state), None).unwrap();
         assert_eq!(b.state.draws, one.state.draws);

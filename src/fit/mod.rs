@@ -10,6 +10,7 @@
 //! - `predict`: chosen outputs at chosen times, linearized and ensemble prediction bands.
 pub mod bootstrap;
 pub mod global;
+pub mod laplace;
 pub mod lbfgsb;
 pub mod lm;
 pub mod nm;
@@ -28,6 +29,7 @@ pub use bootstrap::{bootstrap, refit, Bootstrap, BootstrapOptions, Kind, Replica
 pub use global::{Global, GlobalOptions, GlobalResult};
 pub use predict::{PredPoint, Prediction};
 pub use optimize::{fisher, fisher_dof, interval_multiplier, t_quantile, fit, fit_observed, EvalProgress, FitOptions, FitResult, Fisher, GlobalSummary, Method, StartResult};
+pub use laplace::{hessian, laplace, Laplace};
 pub use sample::{sample, ParamSummary, SampleOptions, SampleProgress, SampleState, Samples};
 pub use profile::{profile, End, ParamProfile, ProfileOptions, ProfilePoint, Profiles};
 pub use problem::{Data, Eval, LazyProblem, Measurement, Prior, PriorKind, Noise, ObservableDef, ParamDef, Problem, ProblemDef, Scale, Value};

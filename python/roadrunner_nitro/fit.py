@@ -47,13 +47,15 @@ and SHADE (`global_method=`). Refused with an error: delayed events, delays and 
 """
 from dataclasses import dataclass, field, replace
 import os
+from statistics import NormalDist
+import warnings
 
 import numpy as np
 
 from . import core
 
 __all__ = ['fit_model', 'ModelFit', 'ModelFitter', 'Problem', 'FitResult', 'FisherResult', 'ProfileResult',
-           'BootstrapResult', 'PredictionBands', 'SampleResult']
+           'BootstrapResult', 'PredictionBands', 'SampleResult', 'LaplaceResult']
 
 
 def _unscale(scale, x):
@@ -405,8 +407,21 @@ class Problem:
         d = self._p.fisher(self._theta(theta), float(level), None if dof is None else float(dof))
         return FisherResult(scales=self.scales, **d)
 
+    def laplace(self, theta=None, level=0.95, seed=0, threads=0):
+        """Laplace approximation: the posterior as a Gaussian centred at theta (an optimum; None fits first with this
+        seed), with covariance the inverse of the objective's Hessian there (likelihood and priors, so it works with
+        estimated noise and priors too). Seconds instead of minutes, and good when the posterior is close to Gaussian;
+        poorly determined parameters (flat directions of the objective) are listed, and for them it says little.
+        Returns a LaplaceResult."""
+        if theta is None:
+            theta = self.fit(seed=seed, threads=threads).best
+        elif isinstance(theta, FitResult):
+            theta = theta.best
+        d = self._p.laplace(self._theta(theta))
+        return LaplaceResult(scales=self.scales, bounds=self.bounds, level=float(level), **d)
+
     def sample(self, n=10000, chains=4, start=None, temperatures=6, burn_in='auto', seed=0, threads=0, level=0.95,
-               hpd=False, thin=1, max_temperature=1e3, callback=None):
+               hpd=False, thin=1, max_temperature=1e3, callback=None, proposal='laplace'):
         """Samples of the posterior: the likelihood times the priors, on the parameters' scales (a parameter without a
         prior is uniform within its bounds on its scale). Gives credible intervals, the joint shape of the
         uncertainty (correlations, curved or several-moded regions) and diagnostics that say whether to trust it.
@@ -421,15 +436,39 @@ class Problem:
         samples so far are kept). Chains run in parallel; the same seed gives the same samples whatever the number of
         threads. Continue a run with SampleResult.continue_(n).
 
+        proposal: 'laplace' (default) shapes the first proposals with the Laplace approximation at the first starting
+        point (the size and orientation of the posterior near the optimum, from the objective's Hessian), so the
+        chains move well from the start; it also lists poorly determined parameters, with a warning: along those the
+        posterior follows the parameters' bounds and sampling can take very long. 'adaptive': small proposals
+        learned from scratch.
+
         Each iteration costs one objective evaluation per chain and temperature: n * chains * temperatures
         simulations of the whole problem."""
         starts = self._sample_starts(start, seed, threads)
+        lap = None
+        if proposal == 'laplace':
+            try:
+                lap = self.laplace(starts[0], level=level)
+            except (ValueError, RuntimeError) as e:
+                warnings.warn(f'sample: no Laplace approximation at the starting point ({e}); proposals are learned from scratch',
+                              stacklevel=2)
+        elif proposal != 'adaptive':
+            raise ValueError("proposal: 'laplace' or 'adaptive'")
+        if lap is not None and lap.poorly_determined:
+            warnings.warn(f'sample: {", ".join(lap.poorly_determined)} {"is" if len(lap.poorly_determined) == 1 else "are"} '
+                          'poorly determined by the data (flat directions of the objective at the optimum): their posterior '
+                          'follows the parameter bounds and the priors, and the chains may need very long to converge. Check '
+                          'the profiles; informative priors or fewer parameters help.', stacklevel=2)
         b = -1 if burn_in == 'auto' else int(burn_in)
+        cov = None if lap is None else [float(v) for v in np.asarray(lap.cov).ravel()]
         d, state = self._p.sample(int(n), int(chains), int(temperatures), float(max_temperature), True, b, int(thin),
-                                  int(seed), int(threads), starts, float(level), bool(hpd), callback, None)
+                                  int(seed), int(threads), starts, float(level), bool(hpd), callback, None, cov)
         opts = dict(chains=chains, temperatures=temperatures, max_temperature=max_temperature, burn_in=b, thin=thin,
                     seed=seed, threads=threads, level=level, hpd=hpd)
-        return SampleResult(d, self, state, opts)
+        r = SampleResult(d, self, state, opts)
+        r.laplace = lap
+        r.poorly_determined = [] if lap is None else list(lap.poorly_determined)
+        return r
 
     def _sample_starts(self, start, seed, threads):
         """Starting points for sample: the best distinct optima of a fit (made here when start is None)."""
@@ -662,6 +701,76 @@ def _intervals_of(other):
     return {i: (float(lo), float(hi)) for i, lo, hi in zip(other.ids, other.lower_linear, other.upper_linear)}
 
 
+class LaplaceResult:
+    """Laplace approximation (Problem.laplace, ModelFit.laplace): the posterior as a Gaussian with mean x (the
+    optimum, on the parameters' scales) and covariance cov, the inverse Hessian of the objective there; sd, corr;
+    intervals lower / upper = x -+ z sd at `level` on the parameters' scales (clipped to the bounds), *_linear as
+    linear values. poorly_determined: parameters on a flat direction of the objective (eigenvalues of the Hessian
+    below 1e-8 of the largest) or whose variance had to be capped at the square of the bound range: for them the
+    Gaussian means nothing (check their profiles). positive_definite: every direction curved upward (a proper
+    minimum). samples(n, seed): draws from the Gaussian, kept within the bounds."""
+
+    def __init__(self, ids, x, hessian, cov, sd, determined, poor_directions, positive_definite, scales, bounds, level):
+        self.ids, self.scales, self.level = list(ids), list(scales), float(level)
+        self.x, self.hessian, self.cov, self.sd = (np.asarray(v, dtype=float) for v in (x, hessian, cov, sd))
+        self.determined = list(determined)
+        self.poor_directions = int(poor_directions)
+        self.positive_definite = bool(positive_definite)
+        self._lb, self._ub = (np.asarray(b, dtype=float) for b in bounds)
+        self.poorly_determined = [i for i, ok in zip(self.ids, self.determined) if not ok]
+        z = NormalDist().inv_cdf((1 + self.level) / 2)
+        self.lower = np.maximum(self.x - z * self.sd, self._lb)
+        self.upper = np.minimum(self.x + z * self.sd, self._ub)
+
+    @property
+    def corr(self):
+        return self.cov / np.outer(self.sd, self.sd)
+
+    def _lin(self, v):
+        return np.array([float(_unscale(s, x)) for s, x in zip(self.scales, v)])
+
+    @property
+    def x_linear(self):
+        return self._lin(self.x)
+
+    @property
+    def lower_linear(self):
+        return self._lin(self.lower)
+
+    @property
+    def upper_linear(self):
+        return self._lin(self.upper)
+
+    @property
+    def intervals_linear(self):
+        return {i: (float(lo), float(hi)) for i, lo, hi in zip(self.ids, self.lower_linear, self.upper_linear)}
+
+    def samples(self, n=10000, seed=0):
+        """n draws from the Gaussian (parameters' scales), redrawn until within the bounds."""
+        rng = np.random.default_rng(seed)
+        out = np.empty((0, len(self.ids)))
+        while len(out) < n:
+            x = rng.multivariate_normal(self.x, self.cov, size=2 * (n - len(out)) + 16, method='eigh')
+            out = np.vstack([out, x[np.all((x >= self._lb) & (x <= self._ub), axis=1)]])
+        return out[:n]
+
+    def to_dataframe(self):
+        pd = _pandas()
+        return pd.DataFrame({'scale': self.scales, 'x': self.x, 'sd': self.sd, 'lower': self.lower, 'upper': self.upper,
+                             'x_linear': self.x_linear, 'lower_linear': self.lower_linear, 'upper_linear': self.upper_linear,
+                             'determined': self.determined}, index=pd.Index(self.ids, name='parameterId'))
+
+    def __repr__(self):
+        lines = [f'<fit.LaplaceResult: Gaussian at the optimum, {self.level:.0%} intervals>']
+        w = max(len(i) for i in self.ids)
+        for k, i in enumerate(self.ids):
+            note = '  (poorly determined: see the profile)' if i in self.poorly_determined else ''
+            lines.append(f'  {i:<{w}}  {self.x_linear[k]:.6g}  [{self.lower_linear[k]:.6g}, {self.upper_linear[k]:.6g}]{note}')
+        if not self.positive_definite:
+            lines.append('  the Hessian is not positive definite here: not a proper minimum in every direction')
+        return '\n'.join(lines)
+
+
 class SampleResult:
     """Posterior samples (Problem.sample, ModelFit.sample).
 
@@ -697,6 +806,8 @@ class SampleResult:
         self.level = float(d['level'])
         self.hpd = bool(d['hpd'])
         self.cancelled = bool(d['cancelled'])
+        self.laplace = None  # the LaplaceResult that shaped the first proposals (Problem.sample sets it)
+        self.poorly_determined = list(d.get('poorly_determined', []))
 
     @property
     def chains(self):
@@ -767,7 +878,8 @@ class SampleResult:
         """The result as JSON text (and written to path when given); SampleResult.from_json reads it back (without
         the state that continues a run)."""
         import json
-        d = {k: (v.tolist() if isinstance(v, np.ndarray) else v) for k, v in self.__dict__.items() if not k.startswith('_')}
+        d = {k: (v.tolist() if isinstance(v, np.ndarray) else v) for k, v in self.__dict__.items()
+             if not k.startswith('_') and k != 'laplace'}
         text = json.dumps(d)
         if path is not None:
             with open(path, 'w', encoding='utf-8') as f:
@@ -865,6 +977,8 @@ class SampleResult:
             lines.append(f'  {i:<{w}}  median {self.median_linear[k]:.6g}  [{self.lower_linear[k]:.6g}, {self.upper_linear[k]:.6g}]'
                          f'  R-hat {self.rhat[k]:.3f}  ESS {self.ess_bulk[k]:.0f}{flag}')
         lines.append(f'  acceptance {", ".join(f"{a:.2f}" for a in self.acceptance)}')
+        if self.poorly_determined:
+            lines.append(f'  poorly determined by the data: {", ".join(self.poorly_determined)} (their posterior follows the bounds)')
         if self.burn_in_failed:
             lines.append('  burn-in: the chains had not settled by the end (half of each chain dropped): run longer')
         if self.cancelled:
@@ -1359,6 +1473,12 @@ class ModelFit:
     bootstrap_result: object = None  # the bootstrap behind prediction_bands(method='bootstrap'), once made
     dof: object = None  # degrees of freedom of an error estimated from the data (n - k), behind the t multiplier
     _sampler: object = None  # () -> (problem to sample, start): see sample
+
+    def laplace(self, level=None):
+        """Laplace approximation of this fit's posterior (Problem.laplace) at the fit, with the measurement error as a
+        parameter when it was estimated (as for sample)."""
+        q, start = self._sampler() if self._sampler is not None else (self.problem, self.result)
+        return q.laplace(start if isinstance(start, FitResult) else start[0], level=self.level if level is None else level)
 
     def sample(self, n=10000, chains=4, seed=0, threads=0, level=None, hpd=False, temperatures=6, burn_in='auto',
                callback=None):
