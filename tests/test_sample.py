@@ -1,0 +1,103 @@
+"""Posterior sampling (fit.Problem.sample, ModelFit.sample, SampleResult): a closed-form posterior, agreement with
+the fit's intervals on a nearly linear problem, the measurement error sampled when estimated and fixed when given,
+continuing a run, JSON, cancelling, plots. The sampler's own gates (several modes, diagnostics, reproducibility,
+coverage) are Rust tests in src/fit/sample.rs."""
+import warnings
+
+import antimony
+import numpy as np
+import pytest
+
+from roadrunner_nitro import fit
+
+warnings.filterwarnings('ignore')
+
+FRONT = 'J1: $X0 -> S1; k1*X0; J2: S1 -> ; k2*S1; X0 = 10; S1 = 0; k1 = 1; k2 = 1'
+T = np.array([0, 2, 4, 6, 8, 10, 15, 20, 25, 30.])
+S1 = np.array([0.0, 7.0, 14.0, 17.2, 19.7, 21.5, 22.7, 24.4, 24.4, 26.6])
+
+
+def sbml(ant):
+    antimony.clearPreviousLoads()
+    assert antimony.loadAntimonyString(ant) >= 0
+    return antimony.getSBMLString(antimony.getMainModuleName())
+
+
+def linear_problem(sig=0.5):
+    """y = a + b t with normal priors a ~ N(1, 2), b ~ N(0, 1): a Gaussian posterior, known in closed form."""
+    t = np.arange(6.0)
+    y = 0.7 + 0.4 * t + 0.3 * np.sin(1.3 * t + 0.5)
+    q = fit.Problem(sbml('a = 1; b = 0'))
+    q.add_parameter('a', 'lin', -50, 50, 1.0, prior=('normal', 1.0, 2.0))
+    q.add_parameter('b', 'lin', -50, 50, 0.0, prior=('normal', 0.0, 1.0))
+    q.add_condition('c')
+    q.add_observable('y', 'a + b*time', repr(sig))
+    q.add_measurements('c', 'y', t, y)
+    X = np.column_stack([np.ones_like(t), t])
+    prec = np.diag([1 / 4, 1.0]) + X.T @ X / sig ** 2
+    cov = np.linalg.inv(prec)
+    mean = cov @ (np.array([1 / 4, 0.0]) + X.T @ y / sig ** 2)
+    return q, mean, cov
+
+
+def test_closed_form_posterior():
+    q, mean, cov = linear_problem()
+    s = q.sample(n=20000, chains=4, start=[[0, 0], [2, 1]], temperatures=1, seed=2)
+    assert not s.flagged
+    sd = np.sqrt(np.diag(cov))
+    for k in range(2):  # within 4 Monte Carlo standard errors
+        assert abs(s.mean[k] - mean[k]) < 4 * sd[k] / np.sqrt(s.ess_bulk[k]), (k, s.mean[k], mean[k])
+    np.testing.assert_allclose(s.sd, sd, rtol=0.05)
+    assert np.corrcoef(s.samples.T)[0, 1] == pytest.approx(cov[0, 1] / sd.prod(), abs=0.03)
+    np.testing.assert_allclose(s.lower, mean - 1.96 * sd, atol=0.1 * sd.max())
+
+
+def test_fit_model_sample_agrees_with_the_fit_and_samples_sigma():
+    r = fit.fit_model(FRONT, {'time': T, 'S1': S1}, ['k1', 'k2'])
+    s = r.sample(n=8000, seed=1)
+    assert s.ids == ['k1', 'k2', 'sigma'] and not s.flagged
+    # a nearly linear problem: the credible intervals are the fit's (Student's t) intervals to a few per cent of the width
+    for i in ('k1', 'k2'):
+        lo, hi = r.intervals[i]
+        clo, chi = s.intervals_linear[i]
+        assert abs(clo - lo) < 0.06 * (hi - lo) and abs(chi - hi) < 0.06 * (hi - lo), (i, (lo, hi), (clo, chi))
+    assert s.median_linear[2] == pytest.approx(r.sigma, rel=0.15)
+    # with the error given it stays fixed
+    g = fit.fit_model(FRONT, {'time': T, 'S1': S1}, ['k1', 'k2'], sigma=0.8).sample(n=2000, seed=1)
+    assert g.ids == ['k1', 'k2']
+
+
+def test_continue_equals_one_longer_run():
+    q, _, _ = linear_problem()
+    one = q.sample(n=600, chains=2, start=[[0, 0]], temperatures=3, seed=5, burn_in=100)
+    a = q.sample(n=300, chains=2, start=[[0, 0]], temperatures=3, seed=5, burn_in=100)
+    b = a.continue_(300)
+    assert b.iterations == 600
+    np.testing.assert_array_equal(b.draws, one.draws)
+    np.testing.assert_array_equal(b.median, one.median)
+
+
+def test_json_cancel_and_default_start(tmp_path):
+    q, _, _ = linear_problem()
+    s = q.sample(n=2000, chains=2, seed=3)  # start=None: fitted first
+    back = fit.SampleResult.from_json(s.to_json(str(tmp_path / 's.json')))
+    np.testing.assert_array_equal(back.draws, s.draws)
+    assert back.ids == s.ids and back.burn_in == s.burn_in
+    with pytest.raises(ValueError, match='continues'):
+        back.continue_(10)
+    seen = []
+    c = q.sample(n=5000, chains=2, start=[[0, 0]], seed=3, callback=lambda done, total, acc: seen.append(done) or done >= 1000)
+    assert c.cancelled and c.iterations == 1000 and seen[-1] == 1000
+
+
+def test_plots():
+    mpl = pytest.importorskip('matplotlib')
+    mpl.use('Agg')
+    import matplotlib.pyplot as plt
+    r = fit.fit_model(FRONT, {'time': T, 'S1': S1}, ['k1', 'k2'])
+    s = r.sample(n=1000, chains=2, seed=1)
+    s.plot_trace()
+    s.plot_marginals(compare=r.fisher)
+    s.plot_corner()
+    assert 'credible intervals' in repr(s)
+    plt.close('all')

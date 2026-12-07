@@ -324,7 +324,9 @@ pub fn sample(p: &Problem, o: &SampleOptions, resume: Option<SampleState>, progr
                 // the ladder: widen the gaps whose swaps succeed more often than the average, narrow the others
                 if o.adapt_ladder && nt > 2 {
                     let mean = st.swap_rate[c].iter().sum::<f64>() / (nt - 1) as f64;
-                    let kappa = 1.0 / (1.0 + st.iterations as f64 / 1000.0);
+                    // Vousden et al.'s gain (1 / nu) t0 / (t + t0), nu = 100, t0 = 1000: a ladder that moves faster
+                    // carries states between targets without a Metropolis check and biases the cold chain
+                    let kappa = 0.01 * 1000.0 / (st.iterations as f64 + 1000.0);
                     for k in 0..nt - 1 { st.ladder[c][k] += kappa * (st.swap_rate[c][k] - mean); }
                     st.betas[c] = betas_of(&st.ladder[c], t_max);
                 }
@@ -591,6 +593,49 @@ mod tests {
         assert!((f - 0.5).abs() < 0.1, "tempered: fraction at -a {f}");
         let am = SampleOptions { temperatures: 1, ..pt };
         assert!(frac(&am) < 0.01, "plain adaptive Metropolis should stay at +a");
+    }
+
+    /// Two modes of unequal weight: y = a^2 t fits a = +-1.5 equally, a normal prior N(1, 1) on a weights them
+    /// exp(-3) : 1, so the mode at -1.5 holds 1 / (1 + e^3) = 4.7% of the posterior. Tempering must give it that
+    /// share, not more (a ladder adapted too fast carries states between temperatures unchecked).
+    #[test]
+    fn tempering_weights_unequal_modes() {
+        let data: Vec<(f64, f64)> = [1.0, 2.0, 3.0, 4.0].iter().map(|&t| (t, 2.25 * t)).collect();
+        let p = problem("a*a*time", vec![par("a", -3.0, 3.0, 1.5, normal_prior(1.0, 1.0))], &data, 0.3);
+        let o = SampleOptions { n: 40_000, chains: 4, temperatures: 6, seed: 9, start: vec![vec![1.5]], ..Default::default() };
+        let s = sample(&p, &o, None, None).unwrap();
+        let all: Vec<f64> = (0..o.chains).flat_map(|c| s.chain(c).to_vec()).collect();
+        let f = all.iter().filter(|&&v| v < 0.0).count() as f64 / all.len() as f64;
+        let want = 1.0 / (1.0 + 3f64.exp());
+        assert!((f - want).abs() < 0.012, "share of the mode at -a: {f}, want {want:.4}");
+    }
+
+    /// The front page's fit (S1 made at k1 X0, removed at k2 S1; ten data points) with the error sampled as a log10
+    /// parameter, k1 and k2 over six decades: the region where k1 and k2 are both large (S1 at its steady state at
+    /// once) fits about 21 log-likelihood units worse and holds ~1e-9 of the posterior. The hot chains roam it; with
+    /// the ladder adapted 100 times too fast 4% of the cold chain's draws were there.
+    #[test]
+    fn tempering_keeps_the_cold_chain_on_the_posterior() {
+        let t = [0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 15.0, 20.0, 25.0, 30.0];
+        let y = [0.0, 7.0, 14.0, 17.2, 19.7, 21.5, 22.7, 24.4, 24.4, 26.6];
+        let lg = |id: &str, lb: f64, ub: f64, v: f64| ParamDef { id: id.into(), scale: Scale::Log10, lb, ub, nominal: v, estimate: true, prior: None };
+        let p = Problem::new(ProblemDef {
+            sbml: sbml("model m
+ J1: $X0 -> S1; k1*X0
+ J2: S1 -> ; k2*S1
+ X0 = 10; S1 = 0; k1 = 1; k2 = 1; sigma = 1
+end"),
+            params: vec![lg("k1", 1e-3, 1e3, 1.0), lg("k2", 1e-3, 1e3, 1.0), lg("sigma", 1e-8 * 26.6, 10.0 * 26.6, 2.66)],
+            conditions: vec![("c".into(), vec![])],
+            observables: vec![ObservableDef { id: "obs".into(), formula: "S1".into(), noise_formula: "sigma".into(), noise: Noise::Normal, transform: Scale::Lin }],
+            measurements: t.iter().zip(y).map(|(&t, v)| Measurement { condition: "c".into(), observable: "obs".into(), time: t, value: v, ..Default::default() }).collect(),
+            ..Default::default()
+        }).unwrap();
+        let o = SampleOptions { n: 5_000, chains: 4, temperatures: 6, seed: 1, start: vec![vec![-0.3279, -0.7308, -0.1072]], ..Default::default() };
+        let s = sample(&p, &o, None, None).unwrap();
+        let far = (0..4).map(|c| { let ch = s.chain(c); (0..ch.len() / 3).filter(|&i| ch[i * 3] > 2f64.log10()).count() }).sum::<usize>();
+        assert_eq!(far, 0, "draws with k1 > 2 in the cold chains");
+        assert!(s.summary[0].upper < 0.6f64.log10(), "k1's upper end {}", 10f64.powf(s.summary[0].upper));
     }
 
     /// Chains started in the two modes without tempering never meet: R-hat flags it.

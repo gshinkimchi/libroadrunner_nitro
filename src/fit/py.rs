@@ -5,6 +5,7 @@ use super::optimize::{fisher_dof, fit_observed, FitOptions, Method};
 use super::bootstrap::{bootstrap, BootstrapOptions, Kind};
 use super::predict::{PredPoint, Prediction};
 use super::profile::{profile, ProfileOptions};
+use super::sample::{sample, ParamSummary, SampleOptions, SampleProgress, SampleState};
 use super::problem::{LazyProblem, Measurement, Noise, ObservableDef, ParamDef, Prior, Problem, ProblemDef, Scale, Value};
 use numpy::{PyArray1, PyArrayMethods, PyReadonlyArray1};
 use pyo3::exceptions::{PyRuntimeError, PyValueError};
@@ -371,6 +372,56 @@ impl PyFitProblem {
         Ok(d)
     }
 
+    /// Posterior samples (fit::sample): a dict of the draws, their summary and diagnostics, and a SampleState that
+    /// continues the run (pass it back as `state` for more iterations). starts: points on the parameter scales,
+    /// cycled over the chains (empty: the nominal values); burn_in -1: Geweke's test.
+    #[pyo3(signature = (n, chains=4, temperatures=6, max_temperature=1e3, adapt_ladder=true, burn_in=-1, thin=1, seed=0,
+                        threads=0, starts=vec![], level=0.95, hpd=false, callback=None, state=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn sample<'py>(&mut self, py: Python<'py>, n: usize, chains: usize, temperatures: usize, max_temperature: f64, adapt_ladder: bool,
+                   burn_in: i64, thin: usize, seed: u64, threads: usize, starts: Vec<Vec<f64>>, level: f64, hpd: bool,
+                   callback: Option<Py<PyAny>>, state: Option<PyRef<'py, PySampleState>>) -> PyResult<(Bound<'py, PyDict>, PySampleState)> {
+        let p = self.get()?;
+        let o = SampleOptions { n, chains, temperatures, max_temperature, adapt_ladder, burn_in: (burn_in >= 0).then_some(burn_in as usize),
+                                thin, seed, threads, start: starts, level, hpd };
+        let cb_err: Mutex<Option<PyErr>> = Mutex::new(None);
+        let progress = |done: usize, total: usize, acc: f64| -> bool {
+            let Some(cb) = &callback else { return false };
+            Python::attach(|py| match cb.call1(py, (done, total, acc)).and_then(|r| r.is_truthy(py)) {
+                Ok(stop) => stop,
+                Err(e) => { cb_err.lock().unwrap().get_or_insert(e); true }
+            })
+        };
+        let resume = state.map(|s| s.s.clone());
+        let r = py.detach(|| sample(p, &o, resume, callback.is_some().then_some(&progress as SampleProgress))).map_err(verr)?;
+        if let Some(e) = cb_err.into_inner().unwrap() { return Err(e); }
+        let (nc, d) = (r.state.draws.len(), r.ids.len());
+        let kept = r.state.draws[0].len() / d;
+        let col = |f: &dyn Fn(&ParamSummary) -> f64| r.summary.iter().map(f).collect::<Vec<f64>>();
+        let out = PyDict::new(py);
+        out.set_item("ids", r.ids.clone())?;
+        out.set_item("draws", arr(py, r.state.draws.concat(), &[nc, kept, d])?)?;
+        out.set_item("logpost", arr(py, r.state.logpost.concat(), &[nc, kept])?)?;
+        out.set_item("burn_in", r.burn_in)?;
+        out.set_item("burn_in_failed", r.burn_in_failed)?;
+        for (k, f) in [("mean", &(|s: &ParamSummary| s.mean) as &dyn Fn(&ParamSummary) -> f64), ("median", &|s| s.median), ("sd", &|s| s.sd),
+                       ("lower", &|s| s.lower), ("upper", &|s| s.upper), ("rhat", &|s| s.rhat), ("ess_bulk", &|s| s.ess_bulk),
+                       ("ess_tail", &|s| s.ess_tail)] {
+            out.set_item(k, arr(py, col(f), &[d])?)?;
+        }
+        out.set_item("flagged", r.flagged().iter().map(|&i| r.ids[i].clone()).collect::<Vec<_>>())?;
+        out.set_item("acceptance", r.acceptance.clone())?;
+        out.set_item("swap_rate", r.state.swap_rate.clone())?;
+        out.set_item("betas", r.state.betas.clone())?;
+        out.set_item("iterations", r.state.iterations)?;
+        out.set_item("evaluations", r.state.evaluations)?;
+        out.set_item("thin", thin)?;
+        out.set_item("level", r.level)?;
+        out.set_item("hpd", r.hpd)?;
+        out.set_item("cancelled", r.cancelled)?;
+        Ok((out, PySampleState { s: r.state }))
+    }
+
     /// (likelihood part, prior part) of the objective at theta: the negative log-likelihood of the data and the
     /// priors' negative log densities; their sum is the objective.
     fn objective_parts(&mut self, theta_: PyReadonlyArray1<f64>) -> PyResult<(f64, f64)> {
@@ -428,6 +479,17 @@ impl PyFitProblem {
 
 /// A prediction made by FitProblem.prediction: its outputs at the requested points, and bands. Parameter vectors
 /// as the problem's.
+/// The state of a sampling run (FitProblem.sample): opaque, passed back to continue the run.
+#[pyclass(name = "SampleState", module = "roadrunner_nitro.core")]
+pub struct PySampleState { s: SampleState }
+
+#[pymethods]
+impl PySampleState {
+    /// Iterations run so far.
+    #[getter]
+    fn iterations(&self) -> usize { self.s.iterations }
+}
+
 #[pyclass(name = "FitPrediction", module = "roadrunner_nitro.core")]
 pub struct PyFitPrediction { p: Prediction }
 
@@ -473,5 +535,6 @@ impl PyFitPrediction {
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyFitProblem>()?;
+    m.add_class::<PySampleState>()?;
     m.add_class::<PyFitPrediction>()
 }
