@@ -292,6 +292,7 @@ struct Bdf { d: Vec<f64>, order: usize, h: f64, t: f64, neq: usize, lu: bool, lu
 fn round12(x: f64) -> f64 { let sc = 10f64.powi(12 - x.abs().max(1e-300).log10().ceil() as i32); (x * sc).round() / sc }
 
 /// xoshiro256++ seeded through splitmix64.
+#[derive(Clone)]
 pub struct Rng([u64; 4]);
 impl Rng {
     pub fn new(seed: u64) -> Rng {

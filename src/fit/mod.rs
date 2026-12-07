@@ -19,6 +19,7 @@ pub mod petab2;
 pub mod predict;
 pub mod problem;
 pub mod profile;
+pub mod sample;
 #[cfg(feature = "python")]
 pub mod py;
 pub mod trf;
@@ -27,6 +28,7 @@ pub use bootstrap::{bootstrap, refit, Bootstrap, BootstrapOptions, Kind, Replica
 pub use global::{Global, GlobalOptions, GlobalResult};
 pub use predict::{PredPoint, Prediction};
 pub use optimize::{fisher, fisher_dof, interval_multiplier, t_quantile, fit, fit_observed, EvalProgress, FitOptions, FitResult, Fisher, GlobalSummary, Method, StartResult};
+pub use sample::{sample, ParamSummary, SampleOptions, SampleProgress, SampleState, Samples};
 pub use profile::{profile, End, ParamProfile, ProfileOptions, ProfilePoint, Profiles};
 pub use problem::{Data, Eval, LazyProblem, Measurement, Prior, PriorKind, Noise, ObservableDef, ParamDef, Problem, ProblemDef, Scale, Value};
 

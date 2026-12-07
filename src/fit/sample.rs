@@ -1,0 +1,642 @@
+//! Bayesian sampling (spec: "Stage 5: Bayesian sampling (MCMC)"): samples of a problem's posterior, the objective's
+//! likelihood times the priors, on the free parameters' estimation scales.
+//!
+//! Target. log p(x) = log L(x) + log prior(x) + log J(x): the likelihood and priors of `Problem::evaluate` (the
+//! objective is their negative log), J the Jacobian that turns a prior defined on a parameter's linear value into a
+//! density on the scale it is sampled on (`Problem::sampling_log_jacobian`). A parameter without a prior is uniform
+//! within its bounds on its scale; outside the bounds the density is 0.
+//!
+//! Sampler. Each of `chains` independent ensembles is a parallel-tempering ladder of `temperatures` chains: the chain
+//! at inverse temperature b targets L(x)^b prior(x) J(x) (b = 1: the posterior; small b: close to the prior), and
+//! after every iteration adjacent chains propose to swap states (alternately the even and the odd pairs). Each chain
+//! moves by adaptive Metropolis (Haario et al. 2001, in the form of Andrieu and Thoms 2008, algorithm 4): Gaussian
+//! proposals with the chain's running covariance and a global scale tuned toward an acceptance of 0.234, all
+//! adaptation diminishing as (t + 1)^-0.6. The ladder's spacing in log temperature adapts toward equal swap rates
+//! between neighbours (in the spirit of Vousden et al. 2016), with the coldest at 1 and the hottest at
+//! `max_temperature` fixed; `temperatures = 1` is plain adaptive Metropolis.
+//!
+//! The chains of an iteration move in parallel; each has its own random stream (and each ensemble one for its
+//! swaps), so a seed gives the same samples, to the last bit, whatever the number of threads.
+//!
+//! Output. The b = 1 chain of each ensemble is recorded. Burn-in is found by Geweke's test (as pyPESTO) or given.
+//! Diagnostics: rank-normalised split R-hat and bulk and tail effective sample sizes (Vehtari et al. 2021).
+//! Intervals: equal-tailed, or highest-density, of the pooled draws after burn-in. The run's state is returned and
+//! can be continued for more iterations.
+use super::global::{normal, stream};
+use super::optimize::{in_pool, normal_quantile};
+use super::problem::Problem;
+use crate::model::Rng;
+use rayon::prelude::*;
+
+/// Sampling settings.
+#[derive(Clone, Debug)]
+pub struct SampleOptions {
+    /// iterations per chain in this call (all recorded; burn-in is removed from the summary)
+    pub n: usize,
+    /// independent ensembles (for R-hat)
+    pub chains: usize,
+    /// chains per ensemble in the temperature ladder (1: plain adaptive Metropolis)
+    pub temperatures: usize,
+    /// the hottest temperature
+    pub max_temperature: f64,
+    /// adapt the ladder's spacing toward equal swap rates
+    pub adapt_ladder: bool,
+    /// iterations dropped at the start; None: found by Geweke's test
+    pub burn_in: Option<usize>,
+    /// keep every thin-th iteration (1: all)
+    pub thin: usize,
+    pub seed: u64,
+    /// threads (0: rayon's default)
+    pub threads: usize,
+    /// starting points on the estimation scales (cycled over the ensembles); empty: the nominal values
+    pub start: Vec<Vec<f64>>,
+    /// credible level
+    pub level: f64,
+    /// highest-density intervals instead of equal-tailed
+    pub hpd: bool,
+}
+
+impl Default for SampleOptions {
+    fn default() -> SampleOptions {
+        SampleOptions { n: 10_000, chains: 4, temperatures: 6, max_temperature: 1e3, adapt_ladder: true, burn_in: None,
+                        thin: 1, seed: 0, threads: 0, start: vec![], level: 0.95, hpd: false }
+    }
+}
+
+/// One chain of a ladder: its state and its adaptation.
+#[derive(Clone)]
+pub struct Chain {
+    pub x: Vec<f64>,
+    pub loglik: f64,
+    /// log prior plus log Jacobian
+    pub logprior: f64,
+    /// running mean and sum of squared deviations (Welford) of the chain's states
+    mean: Vec<f64>,
+    m2: Vec<f64>,
+    /// the fixed proposal covariance (diagonal: 1% of each parameter's range, squared)
+    cov0: Vec<f64>,
+    log_scale: f64,
+    /// steps so far
+    t: usize,
+    pub proposed: usize,
+    pub accepted: usize,
+    rng: Rng,
+}
+
+/// The run's state: enough to continue it (`sample` with `resume`).
+#[derive(Clone)]
+pub struct SampleState {
+    /// [ensemble][temperature], coldest first
+    pub chains: Vec<Vec<Chain>>,
+    /// per ensemble: inverse temperatures, coldest (1) first
+    pub betas: Vec<Vec<f64>>,
+    /// per ensemble: the ladder's log-gap weights and running swap rates per adjacent pair
+    ladder: Vec<Vec<f64>>,
+    pub swap_rate: Vec<Vec<f64>>,
+    swaps: Vec<Rng>,
+    /// iterations done so far, and the adaptation clock of the ladder
+    pub iterations: usize,
+    /// recorded b = 1 draws per ensemble, iteration-major (iterations x d), and their log posterior
+    pub draws: Vec<Vec<f64>>,
+    pub logpost: Vec<Vec<f64>>,
+    pub evaluations: usize,
+}
+
+/// Per-parameter summary.
+#[derive(Clone, Debug)]
+pub struct ParamSummary {
+    pub mean: f64,
+    pub median: f64,
+    pub sd: f64,
+    /// credible interval on the estimation scale
+    pub lower: f64,
+    pub upper: f64,
+    /// rank-normalised split R-hat (max of bulk and tail)
+    pub rhat: f64,
+    pub ess_bulk: f64,
+    pub ess_tail: f64,
+}
+
+/// A sampling run.
+#[derive(Clone)]
+pub struct Samples {
+    pub ids: Vec<String>,
+    /// burn-in removed from each chain (recorded iterations)
+    pub burn_in: usize,
+    /// Geweke's test found no burn-in point (burn_in was set to half the chain)
+    pub burn_in_failed: bool,
+    pub summary: Vec<ParamSummary>,
+    /// per ensemble: acceptance rate of the b = 1 chain
+    pub acceptance: Vec<f64>,
+    pub level: f64,
+    pub hpd: bool,
+    /// cancelled by the progress callback before all iterations ran
+    pub cancelled: bool,
+    pub state: SampleState,
+}
+
+impl Samples {
+    /// Draws after burn-in of ensemble c (iterations x d, iteration-major).
+    pub fn chain(&self, c: usize) -> &[f64] {
+        let d = self.ids.len();
+        &self.state.draws[c][self.burn_in * d..]
+    }
+    /// Parameters whose R-hat exceeds 1.01 or whose bulk or tail effective sample size is below 100 per ensemble.
+    pub fn flagged(&self) -> Vec<usize> {
+        let m = 100.0 * self.state.chains.len() as f64;
+        (0..self.ids.len()).filter(|&i| { let s = &self.summary[i]; !(s.rhat <= 1.01) || !(s.ess_bulk >= m) || !(s.ess_tail >= m) }).collect()
+    }
+}
+
+/// Progress: (iterations done, iterations in this call, mean acceptance of the b = 1 chains) -> true cancels.
+pub type SampleProgress<'a> = &'a (dyn Fn(usize, usize, f64) -> bool + Sync);
+
+/// The target's two parts at x: (log likelihood, log prior + log Jacobian); None outside the bounds or where the
+/// objective cannot be evaluated.
+fn target(p: &Problem, lb: &[f64], ub: &[f64], x: &[f64]) -> Option<(f64, f64)> {
+    if x.iter().zip(lb.iter().zip(ub)).any(|(v, (l, u))| !(v >= l && v <= u)) { return None; }
+    let e = p.evaluate(x, false, false).ok()?;
+    let (ll, lp) = (-(e.nllh - e.prior), -e.prior + p.sampling_log_jacobian(x));
+    (ll.is_finite() && lp.is_finite()).then_some((ll, lp))
+}
+
+/// Lower Cholesky factor of a (d x d), with a small ridge until it is positive definite.
+fn cholesky(a: &[f64], d: usize) -> Vec<f64> {
+    let tr = (0..d).map(|i| a[i * d + i].abs()).sum::<f64>() / d.max(1) as f64;
+    let mut ridge = 1e-10 * tr.max(1e-300);
+    loop {
+        let mut l = vec![0.0; d * d];
+        let mut ok = true;
+        'rows: for i in 0..d {
+            for j in 0..=i {
+                let mut s = a[i * d + j] + if i == j { ridge } else { 0.0 };
+                for k in 0..j { s -= l[i * d + k] * l[j * d + k]; }
+                if i == j {
+                    if !(s > 0.0) { ok = false; break 'rows; }
+                    l[i * d + i] = s.sqrt();
+                } else {
+                    l[i * d + j] = s / l[j * d + j];
+                }
+            }
+        }
+        if ok { return l; }
+        ridge *= 100.0;
+    }
+}
+
+/// Steps with the fixed proposal before the adapted one is used.
+const T_ADAPT: usize = 200;
+/// Share of steps that use the fixed proposal after that (Roberts and Rosenthal 2009): the chain can always move.
+const FIXED_SHARE: f64 = 0.05;
+
+impl Chain {
+    fn new(p: &Problem, lb: &[f64], ub: &[f64], x: Vec<f64>, rng: Rng) -> Result<Chain, String> {
+        let d = x.len();
+        let (loglik, logprior) = target(p, lb, ub, &x)
+            .ok_or_else(|| format!("the starting point {x:?} cannot be evaluated or lies outside the bounds"))?;
+        let cov0 = (0..d).map(|i| (1e-2 * (ub[i] - lb[i]).min(1e6)).powi(2).max(1e-12)).collect();
+        Ok(Chain { mean: x.clone(), m2: vec![0.0; d * d], cov0, x, loglik, logprior, log_scale: (2.38 / (d as f64).sqrt()).ln(), t: 0,
+                   proposed: 0, accepted: 0, rng })
+    }
+
+    /// One Metropolis step at inverse temperature beta: the fixed proposal for the first T_ADAPT steps and a share
+    /// FIXED_SHARE of the later ones, else the chain's sample covariance times a scale tuned toward acceptance
+    /// 0.234 (gain diminishing as t^-0.6). Returns whether the objective was evaluated.
+    fn step(&mut self, p: &Problem, lb: &[f64], ub: &[f64], beta: f64) -> bool {
+        let d = self.x.len();
+        let z: Vec<f64> = (0..d).map(|_| normal(&mut self.rng)).collect();
+        let (u_mix, u) = (self.rng.unif(), self.rng.unif());
+        let adapted = self.t >= T_ADAPT && u_mix > FIXED_SHARE;
+        let y: Vec<f64> = if adapted {
+            let n = self.t as f64;
+            let cov: Vec<f64> = self.m2.iter().map(|v| v / (n - 1.0)).collect();
+            let l = cholesky(&cov, d);
+            let s = self.log_scale.exp();
+            (0..d).map(|i| self.x[i] + s * (0..=i).map(|k| l[i * d + k] * z[k]).sum::<f64>()).collect()
+        } else {
+            (0..d).map(|i| self.x[i] + self.cov0[i].sqrt() * z[i]).collect()
+        };
+        self.proposed += 1;
+        let inside = y.iter().zip(lb.iter().zip(ub)).all(|(v, (lo, hi))| *v >= *lo && *v <= *hi);
+        let new = if inside { target(p, lb, ub, &y) } else { None };
+        let alpha = match new {
+            Some((ll, lp)) => {
+                let la = beta * (ll - self.loglik) + (lp - self.logprior);
+                let a = if la >= 0.0 { 1.0 } else { la.exp() };
+                if u <= a {
+                    self.x = y;
+                    (self.loglik, self.logprior) = (ll, lp);
+                    self.accepted += 1;
+                }
+                a
+            }
+            None => 0.0,
+        };
+        if adapted { self.log_scale += ((self.t - T_ADAPT) as f64 + 1.0).powf(-0.6) * (alpha - 0.234); }
+        // the sample mean and covariance of the chain's states (Welford)
+        self.t += 1;
+        let n = self.t as f64;
+        let delta: Vec<f64> = (0..d).map(|i| self.x[i] - self.mean[i]).collect();
+        for i in 0..d { self.mean[i] += delta[i] / n; }
+        for i in 0..d {
+            for j in 0..d { self.m2[i * d + j] += delta[i] * (self.x[j] - self.mean[j]); }
+        }
+        inside
+    }
+}
+
+/// Inverse temperatures of a ladder from its log-gap weights: log T spaced in proportion to exp(w), from 0 to
+/// log(t_max).
+fn betas_of(w: &[f64], t_max: f64) -> Vec<f64> {
+    let total: f64 = w.iter().map(|v| v.exp()).sum();
+    let mut out = vec![1.0];
+    let mut u = 0.0;
+    for v in w {
+        u += t_max.ln() * v.exp() / total;
+        out.push((-u).exp());
+    }
+    out
+}
+
+/// Sample the posterior of `p`: a new run (`resume` None) or more iterations of an earlier one.
+pub fn sample(p: &Problem, o: &SampleOptions, resume: Option<SampleState>, progress: Option<SampleProgress>) -> Result<Samples, String> {
+    let d = p.n_free();
+    if d == 0 { return Err("no free parameters to sample".into()); }
+    if !(o.level > 0.0 && o.level < 1.0) { return Err("level must be in (0, 1)".into()); }
+    if o.thin == 0 { return Err("thin must be at least 1".into()); }
+    let (lb, ub) = p.bounds();
+    let mut st = match resume {
+        Some(s) => {
+            if s.chains.first().map_or(true, |c| c[0].x.len() != d) { return Err("the state to resume belongs to another problem".into()); }
+            s
+        }
+        None => {
+            if o.chains == 0 || o.temperatures == 0 { return Err("at least one chain and one temperature".into()); }
+            if o.temperatures > 1 && !(o.max_temperature > 1.0 && o.max_temperature.is_finite()) {
+                return Err("max_temperature must be finite and above 1".into());
+            }
+            let starts = if o.start.is_empty() { vec![p.nominal()] } else { o.start.clone() };
+            if let Some(s) = starts.iter().find(|s| s.len() != d) { return Err(format!("a starting point has {} values, expected {d}", s.len())); }
+            let w = vec![0.0; o.temperatures - 1];
+            let mut chains = vec![];
+            for c in 0..o.chains {
+                let x0: Vec<f64> = starts[c % starts.len()].iter().enumerate().map(|(i, &v)| v.clamp(lb[i], ub[i])).collect();
+                chains.push((0..o.temperatures).map(|k| Chain::new(p, &lb, &ub, x0.clone(), stream(o.seed, c * o.temperatures + k)))
+                    .collect::<Result<Vec<_>, _>>()?);
+            }
+            SampleState {
+                betas: vec![betas_of(&w, o.max_temperature); o.chains], ladder: vec![w; o.chains],
+                swap_rate: vec![vec![0.0; o.temperatures - 1]; o.chains],
+                swaps: (0..o.chains).map(|c| stream(o.seed ^ 0x5A5A_5A5A_5A5A_5A5A, c)).collect(),
+                iterations: 0, draws: vec![vec![]; o.chains], logpost: vec![vec![]; o.chains], evaluations: o.chains * o.temperatures,
+                chains,
+            }
+        }
+    };
+    let (nc, nt) = (st.chains.len(), st.chains[0].len());
+    let t_max = if nt > 1 { 1.0 / st.betas[0][nt - 1] } else { 1.0 };
+    let mut cancelled = false;
+    in_pool(o.threads, || {
+        let every = (o.n / 100).max(1);
+        for it in 0..o.n {
+            let evals: usize = st.chains.par_iter_mut().zip(st.betas.par_iter()).map(|(ens, b)| {
+                ens.par_iter_mut().zip(b.par_iter()).map(|(ch, &beta)| ch.step(p, &lb, &ub, beta) as usize).sum::<usize>()
+            }).sum();
+            st.evaluations += evals;
+            st.iterations += 1;
+            for c in 0..nc {
+                // swaps between neighbours, even pairs on even iterations and odd ones on odd
+                for k in (st.iterations % 2..nt.saturating_sub(1)).step_by(2) {
+                    let (b0, b1) = (st.betas[c][k], st.betas[c][k + 1]);
+                    let (l0, l1) = (st.chains[c][k].loglik, st.chains[c][k + 1].loglik);
+                    let la = (b0 - b1) * (l1 - l0);
+                    let a = if la >= 0.0 { 1.0 } else { la.exp() };
+                    if st.swaps[c].unif() <= a {
+                        let (lo, hi) = st.chains[c].split_at_mut(k + 1);
+                        let (x, y) = (&mut lo[k], &mut hi[0]);
+                        std::mem::swap(&mut x.x, &mut y.x);
+                        std::mem::swap(&mut x.loglik, &mut y.loglik);
+                        std::mem::swap(&mut x.logprior, &mut y.logprior);
+                    }
+                    let g = 1.0 / (1.0 + st.iterations as f64 / 100.0);
+                    st.swap_rate[c][k] += g.max(1e-3) * (a - st.swap_rate[c][k]);
+                }
+                // the ladder: widen the gaps whose swaps succeed more often than the average, narrow the others
+                if o.adapt_ladder && nt > 2 {
+                    let mean = st.swap_rate[c].iter().sum::<f64>() / (nt - 1) as f64;
+                    let kappa = 1.0 / (1.0 + st.iterations as f64 / 1000.0);
+                    for k in 0..nt - 1 { st.ladder[c][k] += kappa * (st.swap_rate[c][k] - mean); }
+                    st.betas[c] = betas_of(&st.ladder[c], t_max);
+                }
+                if (st.iterations - 1) % o.thin == 0 {
+                    let ch = &st.chains[c][0];
+                    st.draws[c].extend_from_slice(&ch.x);
+                    st.logpost[c].push(ch.loglik + ch.logprior);
+                }
+            }
+            if let Some(f) = progress {
+                if (it + 1) % every == 0 || it + 1 == o.n {
+                    let acc = st.chains.iter().map(|e| e[0].accepted as f64 / e[0].proposed.max(1) as f64).sum::<f64>() / nc as f64;
+                    if f(it + 1, o.n, acc) { cancelled = it + 1 < o.n; break; }
+                }
+            }
+        }
+    })?;
+    summarise(p, st, o, cancelled)
+}
+
+fn summarise(p: &Problem, st: SampleState, o: &SampleOptions, cancelled: bool) -> Result<Samples, String> {
+    let d = p.n_free();
+    let nc = st.chains.len();
+    let n = st.draws[0].len() / d;
+    if n < 4 { return Err("too few recorded iterations to summarise (at least 4)".into()); }
+    let (burn_in, burn_in_failed) = match o.burn_in {
+        Some(b) if b / o.thin.max(1) + 4 <= n => (b / o.thin.max(1), false),
+        Some(_) => return Err(format!("burn_in leaves fewer than 4 recorded iterations of {n}")),
+        None => {
+            let b = (0..nc).map(|c| geweke_burn_in(&st.draws[c], d)).collect::<Vec<_>>();
+            if b.iter().any(|v| v.is_none()) { (n / 2, true) } else { (b.iter().map(|v| v.unwrap()).max().unwrap().min(n - 4), false) }
+        }
+    };
+    let ids = p.free_ids();
+    let summary = (0..d).map(|i| {
+        let chains: Vec<Vec<f64>> = (0..nc).map(|c| (burn_in..n).map(|t| st.draws[c][t * d + i]).collect()).collect();
+        let mut all: Vec<f64> = chains.concat();
+        all.sort_by(f64::total_cmp);
+        let m = all.len() as f64;
+        let mean = all.iter().sum::<f64>() / m;
+        let sd = (all.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (m - 1.0).max(1.0)).sqrt();
+        let (lower, upper) = if o.hpd { hpd(&all, o.level) } else { (quantile(&all, (1.0 - o.level) / 2.0), quantile(&all, (1.0 + o.level) / 2.0)) };
+        let (rhat, ess_bulk, ess_tail) = diagnostics(&chains);
+        ParamSummary { mean, median: quantile(&all, 0.5), sd, lower, upper, rhat, ess_bulk, ess_tail }
+    }).collect();
+    let acceptance = st.chains.iter().map(|e| e[0].accepted as f64 / e[0].proposed.max(1) as f64).collect();
+    Ok(Samples { ids, burn_in, burn_in_failed, summary, acceptance, level: o.level, hpd: o.hpd, cancelled, state: st })
+}
+
+/// Sample quantile of sorted values (linear interpolation, R's type 7).
+fn quantile(sorted: &[f64], q: f64) -> f64 {
+    let h = (sorted.len() - 1) as f64 * q;
+    let (i, f) = (h.floor() as usize, h - h.floor());
+    if i + 1 < sorted.len() { sorted[i] + f * (sorted[i + 1] - sorted[i]) } else { sorted[i] }
+}
+
+/// Shortest interval holding a fraction `level` of the sorted values.
+fn hpd(sorted: &[f64], level: f64) -> (f64, f64) {
+    let n = sorted.len();
+    let k = ((level * n as f64).ceil() as usize).clamp(1, n);
+    (0..=n - k).map(|i| (sorted[i], sorted[i + k - 1])).min_by(|a, b| (a.1 - a.0).total_cmp(&(b.1 - b.0))).unwrap()
+}
+
+/// Geweke's test on the chain from successive starts (0, 5%, ..., 95% of it): the first start where the mean of
+/// the first 10% of the remainder and of its last 50% agree for every parameter (|z| < 2, Bonferroni over the
+/// parameters, as pyPESTO). None: no start passes.
+fn geweke_burn_in(draws: &[f64], d: usize) -> Option<usize> {
+    let n = draws.len() / d;
+    let crit = normal_quantile(1.0 - 0.05 / (2.0 * d as f64));
+    for s in 0..20 {
+        let start = s * n / 20;
+        let len = n - start;
+        if len < 20 { break; }
+        let a = start..start + len / 10;
+        let b = start + len / 2..n;
+        let ok = (0..d).all(|i| {
+            let xa: Vec<f64> = a.clone().map(|t| draws[t * d + i]).collect();
+            let xb: Vec<f64> = b.clone().map(|t| draws[t * d + i]).collect();
+            let (ma, va) = mean_var_of_mean(&xa);
+            let (mb, vb) = mean_var_of_mean(&xb);
+            let den = (va + vb).sqrt();
+            if !(den > 0.0) { return (ma - mb).abs() <= 1e-12 * ma.abs().max(1.0); }
+            ((ma - mb) / den).abs() < crit
+        });
+        if ok { return Some(start); }
+    }
+    None
+}
+
+/// Mean of x and the variance of that mean, from the integrated autocorrelation (Geyer's initial positive sequence).
+fn mean_var_of_mean(x: &[f64]) -> (f64, f64) {
+    let n = x.len() as f64;
+    let ess = ess_of(&[x.to_vec()]);
+    let m = x.iter().sum::<f64>() / n;
+    let v = x.iter().map(|y| (y - m).powi(2)).sum::<f64>() / (n - 1.0).max(1.0);
+    (m, v / ess.max(1.0))
+}
+
+/// (R-hat, bulk ESS, tail ESS) of one parameter over chains (Vehtari et al. 2021): split chains, rank-normalised;
+/// R-hat the larger of the bulk and the folded (tail) one; tail ESS the smaller of the 5% and 95% quantile ESS.
+fn diagnostics(chains: &[Vec<f64>]) -> (f64, f64, f64) {
+    let split: Vec<Vec<f64>> = chains.iter().flat_map(|c| { let h = c.len() / 2; [c[..h].to_vec(), c[c.len() - h..].to_vec()] }).collect();
+    let z = rank_normalise(&split);
+    let all: Vec<f64> = { let mut a = split.concat(); a.sort_by(f64::total_cmp); a };
+    let med = quantile(&all, 0.5);
+    let folded: Vec<Vec<f64>> = split.iter().map(|c| c.iter().map(|v| (v - med).abs()).collect()).collect();
+    let rhat = rhat_of(&z).max(rhat_of(&rank_normalise(&folded)));
+    let ess_bulk = ess_of(&z);
+    let tail = [0.05, 0.95].iter().map(|&q| {
+        let t = quantile(&all, q);
+        ess_of(&split.iter().map(|c| c.iter().map(|&v| (v <= t) as u8 as f64).collect()).collect::<Vec<_>>())
+    }).fold(f64::INFINITY, f64::min);
+    (rhat, ess_bulk, tail)
+}
+
+/// Ranks over all chains (ties averaged) mapped to normal scores (Blom).
+fn rank_normalise(chains: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let mut idx: Vec<(f64, usize, usize)> = chains.iter().enumerate().flat_map(|(c, v)| v.iter().enumerate().map(move |(t, &x)| (x, c, t))).collect();
+    idx.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let s = idx.len() as f64;
+    let mut out: Vec<Vec<f64>> = chains.iter().map(|c| vec![0.0; c.len()]).collect();
+    let mut i = 0;
+    while i < idx.len() {
+        let mut j = i;
+        while j + 1 < idx.len() && idx[j + 1].0 == idx[i].0 { j += 1; }
+        let r = (i + j) as f64 / 2.0 + 1.0;
+        let zv = normal_quantile((r - 0.375) / (s + 0.25));
+        for &(_, c, t) in &idx[i..=j] { out[c][t] = zv; }
+        i = j + 1;
+    }
+    out
+}
+
+/// Potential scale reduction of chains of equal length.
+fn rhat_of(chains: &[Vec<f64>]) -> f64 {
+    let (m, n) = (chains.len() as f64, chains[0].len() as f64);
+    let means: Vec<f64> = chains.iter().map(|c| c.iter().sum::<f64>() / n).collect();
+    let w = chains.iter().zip(&means).map(|(c, mu)| c.iter().map(|v| (v - mu).powi(2)).sum::<f64>() / (n - 1.0)).sum::<f64>() / m;
+    let gm = means.iter().sum::<f64>() / m;
+    let b = n * means.iter().map(|mu| (mu - gm).powi(2)).sum::<f64>() / (m - 1.0).max(1.0);
+    if !(w > 0.0) { return if b > 0.0 { f64::INFINITY } else { 1.0 }; }
+    (((n - 1.0) / n * w + b / n) / w).sqrt()
+}
+
+/// Effective sample size over chains of equal length (Stan's estimator: Geyer's initial monotone sequence on the
+/// combined autocorrelation, capped at S log10 S).
+fn ess_of(chains: &[Vec<f64>]) -> f64 {
+    let (m, n) = (chains.len(), chains[0].len());
+    if n < 4 { return (m * n) as f64; }
+    let means: Vec<f64> = chains.iter().map(|c| c.iter().sum::<f64>() / n as f64).collect();
+    let acov = |c: usize, t: usize| (0..n - t).map(|i| (chains[c][i] - means[c]) * (chains[c][i + t] - means[c])).sum::<f64>() / n as f64;
+    let var0: Vec<f64> = (0..m).map(|c| acov(c, 0)).collect();
+    let w = var0.iter().sum::<f64>() / m as f64 * n as f64 / (n as f64 - 1.0);
+    let gm = means.iter().sum::<f64>() / m as f64;
+    let b_n = if m > 1 { means.iter().map(|mu| (mu - gm).powi(2)).sum::<f64>() / (m - 1) as f64 } else { 0.0 };
+    let var_plus = (n as f64 - 1.0) / n as f64 * w + b_n;
+    if !(var_plus > 0.0) { return (m * n) as f64; }
+    let rho = |t: usize| 1.0 - (w - (0..m).map(|c| acov(c, t)).sum::<f64>() / m as f64) / var_plus;
+    let s = (m * n) as f64;
+    let (mut sum, mut prev, mut t) = (0.0, f64::INFINITY, 0);
+    while t + 1 < n {
+        let mut pair = rho(t) + rho(t + 1);
+        if t == 0 { pair = 1.0 + rho(1); }
+        if !(pair > 0.0) { break; }
+        pair = pair.min(prev);
+        sum += pair;
+        prev = pair;
+        t += 2;
+    }
+    let tau = (-1.0 + 2.0 * sum).max(1.0 / s.log10().max(1.0));
+    (s / tau).min(s * s.log10().max(1.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fit::{Measurement, Noise, ObservableDef, ParamDef, Prior, PriorKind, ProblemDef, Scale};
+
+    fn sbml(ant: &str) -> String { antimony::sbml::write_sbml(&antimony::parse(ant).document) }
+    fn par(id: &str, lb: f64, ub: f64, nominal: f64, prior: Option<Prior>) -> ParamDef {
+        ParamDef { id: id.into(), scale: Scale::Lin, lb, ub, nominal, estimate: true, prior }
+    }
+    fn problem(formula: &str, params: Vec<ParamDef>, data: &[(f64, f64)], sigma: f64) -> Problem {
+        let model = format!("model m\n {}\nend", params.iter().map(|p| format!("{} = {}", p.id, p.nominal)).collect::<Vec<_>>().join("; "));
+        Problem::new(ProblemDef {
+            sbml: sbml(&model),
+            params,
+            conditions: vec![("c".into(), vec![])],
+            observables: vec![ObservableDef { id: "y".into(), formula: formula.into(), noise_formula: format!("{sigma}"), noise: Noise::Normal, transform: Scale::Lin }],
+            measurements: data.iter().map(|&(t, v)| Measurement { condition: "c".into(), observable: "y".into(), time: t, value: v, ..Default::default() }).collect(),
+            ..Default::default()
+        }).unwrap()
+    }
+    fn normal_prior(m: f64, s: f64) -> Option<Prior> { Some(Prior { kind: PriorKind::Normal, a: m, b: s, ln_z: 0.0 }) }
+
+    /// y = a + b t, sigma 0.5, priors a ~ N(1, 2), b ~ N(0, 1): the posterior is Gaussian, known in closed form.
+    #[test]
+    fn linear_gaussian_posterior_is_exact() {
+        let (sig, ts): (f64, [f64; 6]) = (0.5, [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
+        let data: Vec<(f64, f64)> = ts.iter().map(|&t| (t, 0.7 + 0.4 * t + 0.3 * (1.3 * t + 0.5).sin())).collect();
+        let p = problem("a + b*time", vec![par("a", -50.0, 50.0, 1.0, normal_prior(1.0, 2.0)), par("b", -50.0, 50.0, 0.0, normal_prior(0.0, 1.0))], &data, sig);
+        // posterior precision P = S0^-1 + X^T X / s^2, mean = P^-1 (S0^-1 m0 + X^T y / s^2)
+        let (mut p11, mut p12, mut p22, mut r1, mut r2) = (1.0 / 4.0, 0.0, 1.0, 1.0 / 4.0, 0.0);
+        for &(t, y) in &data { p11 += 1.0 / (sig * sig); p12 += t / (sig * sig); p22 += t * t / (sig * sig); r1 += y / (sig * sig); r2 += t * y / (sig * sig); }
+        let det = p11 * p22 - p12 * p12;
+        let (c11, c12, c22) = (p22 / det, -p12 / det, p11 / det);
+        let (m1, m2) = (c11 * r1 + c12 * r2, c12 * r1 + c22 * r2);
+        let o = SampleOptions { n: 20_000, chains: 4, temperatures: 1, seed: 7, start: vec![vec![0.0, 0.0], vec![2.0, 1.0]], ..Default::default() };
+        let s = sample(&p, &o, None, None).unwrap();
+        assert!(s.flagged().is_empty(), "flagged: {:?} summary {:?} acceptance {:?} burn-in {} failed {}", s.flagged(), s.summary, s.acceptance, s.burn_in, s.burn_in_failed);
+        for (i, (m, v)) in [(m1, c11), (m2, c22)].into_iter().enumerate() {
+            let su = &s.summary[i];
+            let mcse = v.sqrt() / su.ess_bulk.sqrt();
+            assert!((su.mean - m).abs() < 4.0 * mcse, "mean {i}: {} vs {m} (mcse {mcse})", su.mean);
+            assert!((su.sd / v.sqrt() - 1.0).abs() < 0.05, "sd {i}: {} vs {}", su.sd, v.sqrt());
+            let z = normal_quantile(0.975) * v.sqrt();
+            assert!((su.lower - (m - z)).abs() < 0.08 * z && (su.upper - (m + z)).abs() < 0.08 * z, "interval {i}");
+        }
+        // the correlation of a and b
+        let d = 2;
+        let draws: Vec<f64> = (0..4).flat_map(|c| s.chain(c).to_vec()).collect();
+        let n = draws.len() / d;
+        let (ma, mb) = (s.summary[0].mean, s.summary[1].mean);
+        let cab = (0..n).map(|t| (draws[t * d] - ma) * (draws[t * d + 1] - mb)).sum::<f64>() / (n - 1) as f64;
+        assert!((cab / (s.summary[0].sd * s.summary[1].sd) - c12 / (c11 * c22).sqrt()).abs() < 0.03, "correlation {cab}");
+    }
+
+    /// Coverage of the 95% credible intervals over 1000 data sets drawn from the prior and the model (the spec's
+    /// exact-posterior gate): a and b drawn from their priors, data simulated with the noise, intervals from the
+    /// sampler. Slow: `cargo test --release --lib -- --ignored credible_interval_coverage`.
+    #[test]
+    #[ignore]
+    fn credible_interval_coverage() {
+        let (sig, ts): (f64, [f64; 6]) = (0.5, [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
+        let sets = 1000;
+        let mut r = crate::model::Rng::new(2026);
+        let mut hits = [0usize; 2];
+        for k in 0..sets {
+            let (a, b) = (1.0 + 2.0 * normal(&mut r), normal(&mut r));
+            let data: Vec<(f64, f64)> = ts.iter().map(|&t| (t, a + b * t + sig * normal(&mut r))).collect();
+            let p = problem("a + b*time", vec![par("a", -50.0, 50.0, 1.0, normal_prior(1.0, 2.0)), par("b", -50.0, 50.0, 0.0, normal_prior(0.0, 1.0))], &data, sig);
+            let o = SampleOptions { n: 6_000, chains: 2, temperatures: 1, seed: k as u64, start: vec![vec![a.clamp(-49.0, 49.0), b.clamp(-49.0, 49.0)]], ..Default::default() };
+            let s = sample(&p, &o, None, None).unwrap();
+            for (i, v) in [a, b].into_iter().enumerate() { if s.summary[i].lower <= v && v <= s.summary[i].upper { hits[i] += 1; } }
+        }
+        let cov: Vec<f64> = hits.iter().map(|&h| h as f64 / sets as f64).collect();
+        eprintln!("coverage of the 95% intervals over {sets} data sets: a {:.3}, b {:.3}", cov[0], cov[1]);
+        for c in cov { assert!((0.93..=0.97).contains(&c), "coverage {c}"); }
+    }
+
+    /// y = a^2 t: a and -a fit equally well. Parallel tempering, started at +a, visits both modes about equally;
+    /// plain adaptive Metropolis stays in the first.
+    #[test]
+    fn tempering_finds_both_modes() {
+        let data: Vec<(f64, f64)> = [1.0, 2.0, 3.0, 4.0].iter().map(|&t| (t, 2.25 * t)).collect();
+        let p = problem("a*a*time", vec![par("a", -3.0, 3.0, 1.5, None)], &data, 0.3);
+        let frac = |o: &SampleOptions| {
+            let s = sample(&p, o, None, None).unwrap();
+            let all: Vec<f64> = (0..o.chains).flat_map(|c| s.chain(c).to_vec()).collect();
+            all.iter().filter(|&&v| v < 0.0).count() as f64 / all.len() as f64
+        };
+        let pt = SampleOptions { n: 8_000, chains: 2, temperatures: 6, seed: 3, start: vec![vec![1.5]], ..Default::default() };
+        let f = frac(&pt);
+        assert!((f - 0.5).abs() < 0.1, "tempered: fraction at -a {f}");
+        let am = SampleOptions { temperatures: 1, ..pt };
+        assert!(frac(&am) < 0.01, "plain adaptive Metropolis should stay at +a");
+    }
+
+    /// Chains started in the two modes without tempering never meet: R-hat flags it.
+    #[test]
+    fn rhat_flags_chains_that_disagree() {
+        let data: Vec<(f64, f64)> = [1.0, 2.0, 3.0, 4.0].iter().map(|&t| (t, 2.25 * t)).collect();
+        let p = problem("a*a*time", vec![par("a", -3.0, 3.0, 1.5, None)], &data, 0.3);
+        let o = SampleOptions { n: 2_000, chains: 2, temperatures: 1, seed: 1, start: vec![vec![1.5], vec![-1.5]], ..Default::default() };
+        let s = sample(&p, &o, None, None).unwrap();
+        assert!(s.summary[0].rhat > 1.5, "rhat {}", s.summary[0].rhat);
+        assert_eq!(s.flagged(), vec![0]);
+    }
+
+    /// The same seed: the same draws on 1 and 4 threads, and a run resumed in two halves equals one run.
+    #[test]
+    fn reproducible_across_threads_and_resume() {
+        let data: Vec<(f64, f64)> = [0.0, 1.0, 2.0, 3.0].iter().map(|&t| (t, 1.0 + 0.5 * t)).collect();
+        let p = problem("a + b*time", vec![par("a", -10.0, 10.0, 0.0, None), par("b", -10.0, 10.0, 0.0, None)], &data, 0.2);
+        let o = SampleOptions { n: 600, chains: 3, temperatures: 3, seed: 11, burn_in: Some(100), ..Default::default() };
+        let one = sample(&p, &SampleOptions { threads: 1, ..o.clone() }, None, None).unwrap();
+        let four = sample(&p, &SampleOptions { threads: 4, ..o.clone() }, None, None).unwrap();
+        assert_eq!(one.state.draws, four.state.draws);
+        let half = SampleOptions { n: 300, ..o.clone() };
+        let a = sample(&p, &half, None, None).unwrap();
+        let b = sample(&p, &half, Some(a.state), None).unwrap();
+        assert_eq!(b.state.draws, one.state.draws);
+        assert_eq!(b.state.evaluations, one.state.evaluations);
+    }
+
+    /// A normal prior on k's linear value, k sampled on log10: the sampled log10 k has the density of that prior
+    /// transformed (the Jacobian), checked through the median of a prior-only posterior.
+    #[test]
+    fn prior_on_linear_value_sampled_on_log_scale() {
+        let data: Vec<(f64, f64)> = vec![(1.0, 0.0)];
+        // the observable ignores k: the posterior is the prior; k ~ N(5, 1) on its linear value, sampled as log10 k
+        let mut k = par("k", 0.5f64.log10(), 20f64.log10(), 5f64.log10(), normal_prior(5.0, 1.0));
+        k.scale = Scale::Log10;
+        k.lb = 0.5; k.ub = 20.0; k.nominal = 5.0;
+        let p = problem("0*k", vec![k], &data, 1.0);
+        let o = SampleOptions { n: 20_000, chains: 4, temperatures: 1, seed: 5, ..Default::default() };
+        let s = sample(&p, &o, None, None).unwrap();
+        // the median of k is 5 (the prior's): with the Jacobian the median of log10 k is log10 5; without it, the
+        // density of log10 k would be the normal one read off log10 k and its median would differ
+        assert!((10f64.powf(s.summary[0].median) - 5.0).abs() < 0.05, "median k {}", 10f64.powf(s.summary[0].median));
+        // and the 95% interval of k is 5 -+ 1.96
+        let (lo, hi) = (10f64.powf(s.summary[0].lower), 10f64.powf(s.summary[0].upper));
+        assert!((lo - (5.0 - 1.96)).abs() < 0.08 && (hi - (5.0 + 1.96)).abs() < 0.08, "interval {lo} {hi} summary {:?} acceptance {:?} burn-in {}", s.summary, s.acceptance, s.burn_in);
+    }
+}

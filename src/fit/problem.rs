@@ -1011,6 +1011,19 @@ impl Problem {
     pub fn bounds(&self) -> (Vec<f64>, Vec<f64>) {
         self.free.iter().map(|&j| { let p = &self.params[j]; (p.scale.scale(p.lb), p.scale.scale(p.ub)) }).unzip()
     }
+    /// log |d theta / d x| summed over the free parameters whose prior is defined on their linear value (every kind
+    /// but parameterScale*) while they are estimated on a log scale: the term that turns those priors into a density
+    /// on the scales the parameters are sampled on (MCMC). Optimisation does not need it (PEtab and AMICI leave it
+    /// out of the objective); a parameter without a prior is uniform on its scale and adds nothing.
+    pub fn sampling_log_jacobian(&self, x: &[f64]) -> f64 {
+        use PriorKind::*;
+        self.priors.iter().filter(|(_, pr)| !matches!(pr.kind, ParameterScaleUniform | ParameterScaleNormal | ParameterScaleLaplace))
+            .map(|&(f, _)| match self.params[self.free[f]].scale {
+                Scale::Lin => 0.0,
+                Scale::Log => x[f],
+                Scale::Log10 => x[f] * std::f64::consts::LN_10 + std::f64::consts::LN_10.ln(),
+            }).sum()
+    }
     /// Nominal values of the free parameters on their scales.
     pub fn nominal(&self) -> Vec<f64> { self.free.iter().map(|&j| { let p = &self.params[j]; p.scale.scale(p.nominal) }).collect() }
 
