@@ -162,7 +162,8 @@ the fitted line lies closer to the data than the true line does; dividing by $n 
 there is not. The error may grow with the measured value, two labs or instruments may each have their own error, or
 several measured quantities may be on different scales. Then the errors weigh the measurements against each other,
 and fitting with $\sigma = 1$ first would weigh them wrongly and move the parameters. Estimating the errors together
-with the parameters, in one likelihood, handles all these cases in the same way. Section~\ref{sec:sigma} shows how
+with the parameters, in one likelihood, handles all these cases in the same way. \citet{raue2013} recommend this for
+models of biological systems, where such data are the rule, and discuss what goes wrong otherwise. Section~\ref{sec:sigma} shows how
 to give the error, or have it estimated, with roadrunner\_nitro.
 
 \paragraph{Perfect data.} If the model passes exactly through every point, as with data simulated without noise,
