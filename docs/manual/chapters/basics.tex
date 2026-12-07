@@ -499,6 +499,160 @@ share one weakness of the 1.96 band, though: when the error was estimated, the s
 estimated error as if it were exact, so with few data points the bootstrap band too is slightly narrow.
 Section~\ref{sec:bands} shows how to compute both kinds of band with roadrunner\_nitro.
 
+\section{The bootstrap: repeating the experiment on the computer}
+\label{sec:bootstrap}
+
+Section~\ref{sec:stderr} found the uncertainty of the slope by repeating the experiment 2000 times, each time with
+new noise, and looking at how much the fitted slope varied. That was possible only because the true line was known.
+With real data the truth is unknown, and the experiment is done once. The \emph{bootstrap} imitates the repeats
+anyway. It makes many new data sets that look like the one we have, refits the model to each, and reads the
+uncertainty from how much the estimates vary. It needs no formula for the standard error, and so no assumption that
+the landscape is a parabola: it works for lopsided landscapes and for parameters near their limits, where the
+intervals of section~\ref{sec:stderr} fail.
+
+The question is how to make data sets that look like ours. There are three ways, and they differ in what they take
+from the real data and what they assume. All three are shown here on the straight line of section~\ref{sec:lsq},
+done by hand exactly as roadrunner\_nitro does them. The fit gives $a = 0.771$ and $b = 0.856$; its values at
+$x = 0, 1, \ldots, 10$ are
+\[
+  0.77,\ 1.63,\ 2.48,\ 3.34,\ 4.19,\ 5.05,\ 5.91,\ 6.76,\ 7.62,\ 8.47,\ 9.33 ,
+\]
+and the scatter of the data about it is $s = 0.693$ (section~\ref{sec:stderr}).
+
+\paragraph{The parametric bootstrap.} This one treats the fitted line as if it were the truth, and invents new
+experiments from it.
+\begin{enumerate}
+  \item At each $x_i$, take the fitted value $a + b\,x_i$.
+  \item Add a random error, drawn from a normal distribution with mean 0 and standard deviation $s = 0.693$. A
+        computer's random number generator gives draws $\varepsilon$ from the standard normal distribution (mean 0,
+        standard deviation 1); $s\,\varepsilon$ is then a draw with standard deviation $s$. Each point gets its own,
+        independent draw:
+        \[
+          y_i^* = a + b\,x_i + s\,\varepsilon_i .
+        \]
+        One such data set, at $x = 0, 1, \ldots, 10$, was
+        $0.77,\ 1.83,\ 2.29,\ 2.72,\ 3.88,\ 4.36,\ 5.95,\ 7.69,\ 7.28,\ 8.04,\ 9.67$
+        (figure~\ref{fig:basicsbootstrap}, left, blue circles).
+  \item Fit the model to this invented data set. This one gave a slope of 0.875.
+  \item Repeat steps 1 to 3 many times, typically 1000, each time with new random errors. This gives 1000 slopes.
+  \item Sort them. The 95\% \emph{percentile interval} runs from the value 2.5\% of the way up the list to the value
+        97.5\% of the way up: here from the 25th to the 975th of the 1000 slopes, 0.721 to 0.985.
+\end{enumerate}
+Two things in step 2 are worth being clear about. The \emph{size} of the noise, 0.693, comes from the real data: it
+is how far the real points scatter about the fitted line, so the invented data are exactly as noisy as the real
+ones. The \emph{shape} of the noise, normal, is an assumption: it is the same assumption the fit itself rests on
+(section~\ref{sec:likelihood}). The word \emph{parametric} refers to this, a noise model described by a few
+parameters, here just its standard deviation. When the data give each point its own standard deviation, each point
+gets noise of its own size; for errors that grow with the value, the size the noise model gives at that point; for
+data on a log scale, the noise is added on the log scale.
+
+\paragraph{The residual bootstrap.} This one also starts from the fitted line, but instead of inventing new noise it
+reuses the noise the real data actually showed: the residuals.
+\begin{enumerate}
+  \item Compute the residuals of the fit, data minus fitted value:
+        \[
+          0.34,\ {-0.14},\ {-0.13},\ {-1.40},\ 1.09,\ 0.64,\ {-0.30},\ 0.30,\ {-0.05},\ {-0.60},\ 0.26 .
+        \]
+  \item Standardize them: divide each by the standard deviation of its measurement. Here every point has the same,
+        $s = 0.693$. With unequal errors (errors that grow with the value, two labs, several measured quantities)
+        this step is what lets all the residuals share one pool: a residual of 2 on a point with error 2 is the same
+        size, relative to its noise, as a residual of 0.5 on a point with error 0.5.
+  \item Centre them on 0 by subtracting their mean, and scale them up by $\sqrt{n/(n-k)}$, here
+        $\sqrt{11/9} = 1.106$. The scaling is needed because residuals are a little smaller than the errors they
+        stand for: the fitted line is pulled towards the points, so it lies closer to them than the true line does
+        (the same reason $s$ divides by $n - 2$, section~\ref{sec:stderr}). For a straight line with an intercept
+        the residuals already average to 0, so the centring changes nothing here.
+  \item Make a new data set by adding to each fitted value a residual drawn at random from the pool, with
+        replacement, and multiplied by that point's standard deviation:
+        \[
+          y_i^* = a + b\,x_i + s\, r_j^* ,
+        \]
+        where $r_j^*$ is any of the eleven standardized residuals, picked at random each time. A residual can be
+        picked several times, and another not at all. One such data set was
+        $0.62,\ 2.01,\ 0.93,\ 4.54,\ 3.53,\ 4.91,\ 7.11,\ 6.62,\ 7.46,\ 9.18,\ 7.78$
+        (figure~\ref{fig:basicsbootstrap}, left, green circles). At $x = 2$ it drew the largest residual, the one
+        of $x = 3$: $2.48 - 1.55 = 0.93$, where $-1.55$ is $-1.40$ scaled up by 1.106.
+  \item Fit, repeat, and take the percentile interval, as before. Here: 0.732 to 0.975.
+\end{enumerate}
+The size of the noise again comes from the data, but now its shape does too. If the real errors were skewed, or
+had a few large outliers, the replicates would be skewed in the same way, which the parametric bootstrap would miss.
+The price is the assumption that, once standardized, the errors are interchangeable: that any residual could have
+occurred at any point. That is wrong if the model leaves a pattern in the residuals, for example if it misses a
+bump in the data: the bootstrap then scatters the bump's residuals at random and hides the misfit.
+
+\paragraph{The resampled (nonparametric) bootstrap.} This one does not use the fit to make the data at all. It
+draws new data sets from the measurements themselves.
+\begin{enumerate}
+  \item Draw $n = 11$ measurements, each a pair $(x_i, y_i)$, at random from the eleven, with replacement. One such
+        draw took the measurements at
+        \[
+          x = 5,\ 4,\ 0,\ 2,\ 1,\ 8,\ 9,\ 4,\ 9,\ 1,\ 8 :
+        \]
+        the points at $x = 1$, 4, 8 and 9 twice, and none at $x = 3$, 6, 7 or 10.
+  \item Fit the model to the eleven drawn pairs. This one gave a slope of 0.796.
+  \item Repeat, and take the percentile interval: here 0.768 to 0.970.
+\end{enumerate}
+This assumes nothing about the noise: neither its shape nor its size. But it changes the design of the experiment.
+In the draw above, the line had no data beyond $x = 9$, and some draws leave out more of the ends, where the slope is
+best determined. With few measurements this makes the replicates unlike the real experiment, and the intervals too
+short: here 0.768 to 0.970, against 0.721 to 0.985 for the parametric bootstrap. It also treats every measurement as
+independent of the others, which ignores the order of a time course. roadrunner\_nitro does the drawing with weights:
+a measurement drawn twice counts twice in the sum of squares, and one not drawn counts zero times, so the model never
+has to be rebuilt.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\textwidth]{basics_bootstrap}
+\caption{The bootstrap of the straight line. Left: the data (black) and one replicate data set made by the parametric
+bootstrap (blue) and one by the residual bootstrap (green), with the lines fitted to them (dashed). Right: the slopes
+of 1000 replicates of each kind, with their 95\% percentile intervals (dotted). The resampled bootstrap gives the
+narrowest spread.}
+\label{fig:basicsbootstrap}
+\end{figure}
+
+\paragraph{What each one reuses and assumes.}
+\begin{center}
+\begin{tabular}{lll}
+\toprule
+Bootstrap & reused from the real data & assumed \\
+\midrule
+parametric & the size of the noise & its shape (normal) \\
+residual & the residuals, so the noise's size and shape & errors interchangeable once standardized \\
+resampled & the measurements themselves & measurements independent; enough of them \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{Which to use.} In a test with a two-parameter model, exponential decay $A_0 e^{-k t}$ measured at 20
+times with normal noise, 1000 synthetic data sets with known $A_0$ and $k$ were each bootstrapped with 1000
+replicates. The 95\% intervals held
+the true values this often:
+\begin{center}
+\begin{tabular}{lrr}
+\toprule
+Interval & $A_0$ & $k$ \\
+\midrule
+parametric bootstrap & 93.8\% & 93.8\% \\
+residual bootstrap & 92.7\% & 93.0\% \\
+resampled bootstrap & 90.1\% & 93.4\% \\
+Fisher interval (section~\ref{sec:stderr}) & 94.1\% & 94.2\% \\
+\bottomrule
+\end{tabular}
+\end{center}
+Here the noise really was normal, which is what the parametric bootstrap assumes, and it does best; the residual
+bootstrap, which had to learn the shape of the noise from 20 residuals, is close behind; resampling is the weakest.
+As a rule: use the parametric bootstrap by default; the residual bootstrap when the residuals are clearly not normal
+(lopsided, or with outliers, in the residual plot or a normal quantile plot, section~\ref{sec:residuals}); and the
+resampled bootstrap only with many measurements, or as a check that makes no assumption about the noise.
+
+\paragraph{Details that matter.} Each replicate's fit starts from the best fit of the real data, which makes it fast
+and keeps it in the same valley. Use at least 1000 replicates: a 95\% interval rests on the most extreme 2.5\% at each
+end, about 25 values each with 1000 replicates but only 5 with 200, which makes the ends noisy and the intervals too
+short on average. And when the measurement error was estimated from the data, both the parametric and the residual
+bootstrap use that estimate as if it were exact, so with few data points their intervals share the slight narrowness
+of section~\ref{sec:curveband}: here 0.721 to 0.985 and 0.732 to 0.975, against 0.706 to 1.005 for the interval with
+Student's $t$ multiplier. Section~\ref{sec:intervals} shows how to run each kind with roadrunner\_nitro.
+
 \section{Fitting the noise}
 \label{sec:overfit}
 

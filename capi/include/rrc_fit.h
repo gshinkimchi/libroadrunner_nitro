@@ -297,13 +297,14 @@ C_DECL_SPEC bool rrcCallConv fitFreeProfile(FitProfileHandle h);
 /** @} */
 
 /** \defgroup fit_bootstrap Bootstrap
- *  Parametric and nonparametric bootstrap replicates and intervals.
+ *  Parametric, residual and nonparametric bootstrap replicates and intervals.
  *  @{ */
 
 typedef void* FitBootstrapHandle;  /*!< bootstrap replicates of a fitting problem, freed by fitFreeBootstrap */
 
 /** Bootstrap from theta (a fit, n values): `replicates` data sets (0: 1000), each fitted again from theta.
- *  kind: "parametric" (data simulated from the fit with its noise model; NULL means this) or "nonparametric"
+ *  kind: "parametric" (data simulated from the fit with its noise model; NULL means this), "residual" (the fit plus
+ *  its own standardized residuals, drawn with replacement) or "nonparametric"
  *  (measurements resampled with replacement). seed: the random seed (same seed, same result, whatever the number
  *  of threads). level: of the percentile intervals. The callback, if given, is called after each replicate;
  *  nonzero cancels. NULL on error. */

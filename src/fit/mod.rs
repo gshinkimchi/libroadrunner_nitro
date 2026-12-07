@@ -731,7 +731,7 @@ mod tests {
         for k in 0..2 { assert!((e2.grad[k] - 2.0 * e1.grad[k]).abs() < 1e-9 * (1.0 + e1.grad[k].abs())); }
         let ss = |e: &Eval| 0.5 * e.res.iter().map(|v| v * v).sum::<f64>();
         assert!((ss(&e2) - 2.0 * ss(&e1)).abs() < 1e-9 * (1.0 + ss(&e1)));
-        for kind in [Kind::Nonparametric, Kind::Parametric] {
+        for kind in [Kind::Nonparametric, Kind::Parametric, Kind::Residual] {
             let o = BootstrapOptions { kind, n: 60, seed: 3, ..Default::default() };
             let b = bootstrap(&p, x, &o, None).unwrap();
             assert_eq!(b.replicates.len(), 60);
@@ -751,10 +751,11 @@ mod tests {
         let times: Vec<f64> = (1..=20).map(|i| 0.5 * i as f64).collect();
         let (a0, k) = (5.0f64, 0.3f64);
         let truth = [a0, k.log10()];
-        let mut rng = crate::model::Rng::new(11);
         let gauss = |r: &mut crate::model::Rng| (-2.0 * r.unif().ln()).sqrt() * (2.0 * std::f64::consts::PI * r.unif()).cos();
         let datasets: usize = std::env::var("RRN_COVERAGE_DATASETS").ok().and_then(|v| v.parse().ok()).unwrap_or(200);
-        for kind in [Kind::Parametric, Kind::Nonparametric] {
+        for kind in [Kind::Parametric, Kind::Residual, Kind::Nonparametric] {
+            // the same synthetic data sets for every kind
+            let mut rng = crate::model::Rng::new(11);
             let mut hits = [0usize; 2];
             let mut wald = [0usize; 2];
             for ds in 0..datasets {

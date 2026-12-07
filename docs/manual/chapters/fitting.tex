@@ -1497,26 +1497,52 @@ fit sits; their profiles in figure~\ref{fig:profiles} show the data do not bound
 \label{fig:bootstrap}
 \end{figure}
 
-\paragraph{Two kinds of replicate.} \code{kind} chooses how the replicate data sets are made:
+\paragraph{Three kinds of replicate.} \code{kind} chooses how the replicate data sets are made.
+Section~\ref{sec:bootstrap} goes through each, step by step, on a straight line.
 
 \begin{center}
 \begin{tabularx}{\textwidth}{lY}
 \toprule
 \code{kind} & Each replicate data set \\
 \midrule
-\code{'parametric'} (default) & is simulated from the fit, with noise drawn from the problem's noise model \\
+\code{'parametric'} (default) & is the fit at \code{theta} plus new random noise from the problem's noise model:
+  for each measurement, a draw from a normal (or Laplace) distribution with that measurement's $\sigma$, added on the
+  observable's scale (the log scale for a log-transformed observable) \\
+\code{'residual'} & is the fit at \code{theta} plus the fit's own residuals, drawn at random with replacement. The
+  residuals are first standardized (each divided by its measurement's $\sigma$, on the observable's scale), centred
+  on 0 and scaled by $\sqrt{n/(n-k)}$ for the $k$ fitted parameters; a drawn residual is multiplied by the $\sigma$
+  of the measurement it is added to \\
 \code{'nonparametric'} & is drawn from the measurements themselves, with replacement: each measurement may appear
-  several times or not at all \\
+  several times or not at all (done with weights: a measurement drawn twice counts twice in the objective) \\
 \bottomrule
 \end{tabularx}
 \end{center}
 
-The nonparametric bootstrap needs no noise model, but it treats every measurement as independent of the others
-and ignores the structure of a time course, and it does poorly on small data sets. In a test with a
-two-parameter model, 1000 synthetic data sets of 20 measurements each and 1000 replicates per data set, 95\%
-parametric intervals contained the true values 93.8\% of the time for both parameters, about as often as Fisher
-intervals (94.1\% and 94.2\%). Nonparametric intervals did so 91.7\% and 94.8\% of the time. Prefer the
-parametric bootstrap when there are few measurements.
+The parametric bootstrap assumes the noise model is right, size and shape. The residual bootstrap takes the shape of
+the noise from the data, so it suits noise that is clearly not normal, but it assumes the standardized errors are
+interchangeable, which a model that leaves a pattern in the residuals breaks. The nonparametric bootstrap assumes
+nothing about the noise, but it changes which measurements each replicate has, treats them all as independent (which
+ignores the structure of a time course), and does poorly on small data sets. In a test with a two-parameter model,
+1000 synthetic data sets of 20 measurements each and 1000 replicates per data set, 95\% intervals contained the true
+values this often (the same data sets for every kind):
+
+\begin{center}
+\begin{tabular}{lrr}
+\toprule
+Interval & first parameter & second parameter \\
+\midrule
+parametric bootstrap & 93.8\% & 93.8\% \\
+residual bootstrap & 92.7\% & 93.0\% \\
+nonparametric bootstrap & 90.1\% & 93.4\% \\
+Fisher interval & 94.1\% & 94.2\% \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The noise in this test was normal, which favours the parametric bootstrap. Use it by default; use \code{'residual'}
+when the residuals are clearly not normal (section~\ref{sec:residuals}); and keep \code{'nonparametric'} for large
+data sets or as a check that assumes nothing about the noise. (The test is \code{bootstrap\_coverage} in the
+library's tests.)
 
 \paragraph{How many replicates.} Use at least 1000, the default (\code{n}). A 95\% percentile interval is set by
 the most extreme 2.5\% of the estimates at each end, so with fewer replicates its ends are noisy and it is too

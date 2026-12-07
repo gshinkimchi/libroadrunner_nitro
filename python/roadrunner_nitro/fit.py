@@ -383,9 +383,12 @@ class Problem:
 
     def bootstrap(self, theta, kind='parametric', n=1000, seed=0, level=0.95, threads=0, callback=None, method='auto'):
         """Bootstrap from theta (usually fit(...).best): n replicate data sets, each fitted again from theta, and
-        percentile intervals from the spread of the estimates. kind 'parametric' simulates each data set from the
-        fit with its noise model; 'nonparametric' resamples the measurements with replacement (with few data
-        points it tends to give intervals that are too short). Replicates run in parallel; the same seed gives the
+        percentile intervals from the spread of the estimates. kind 'parametric' (default) simulates each data set
+        from the fit with its noise model (new noise of the fitted size, normal or Laplace); 'residual' adds the
+        fit's own residuals to the fit, drawn with replacement (standardized by each measurement's sigma, centred,
+        and scaled by sqrt(n / (n - k))), keeping the real shape of the noise; 'nonparametric' resamples the
+        measurements themselves with replacement (with few data points it tends to give intervals that are too
+        short). The manual's section on the bootstrap explains each step by step. Replicates run in parallel; the same seed gives the
         same result whatever the number of threads. callback(finished, total, best) and method (the replicates'
         local optimizer) as for fit."""
         d = self._p.bootstrap(self._theta(theta), str(kind), int(n), int(seed), float(level), int(threads), callback,

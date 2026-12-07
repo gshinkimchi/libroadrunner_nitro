@@ -459,6 +459,78 @@ def basics_band():
     save('basics_band', (6.0, 3.6))
 
 
+def basics_bootstrap():
+    """Section 2.7: the three kinds of bootstrap on the straight line, done by hand as the library does them. Left:
+    the data and one replicate data set of each kind, with their fitted lines. Right: the slopes of 1000 replicates
+    of each kind, with their 95% percentile intervals."""
+    x, y = line_data()
+    n = x.size
+    b, a = np.polyfit(x, y, 1)
+    fit = a + b * x
+    res = y - fit
+    s = float(np.sqrt((res ** 2).sum() / (n - 2)))
+    rng = np.random.default_rng(7)
+    B = 1000
+    # residuals, standardized (one sigma here), centred and scaled for the 2 fitted parameters
+    pool = (res / s - (res / s).mean()) * np.sqrt(n / (n - 2))
+
+    def parametric():
+        return fit + s * rng.standard_normal(n), None
+
+    def residual():
+        return fit + s * rng.choice(pool, n), None
+
+    def resampled():
+        idx = rng.integers(0, n, n)
+        return y[idx], idx
+
+    kinds = [('parametric', parametric, 'C0'), ('residuals', residual, 'C2'), ('resampled', resampled, 'C3')]
+    print(f'  bootstrap: a = {a:.4f}, b = {b:.4f}, s = {s:.4f}; fit {np.round(fit, 2).tolist()}')
+    print(f'  residuals {np.round(res, 2).tolist()}; standardized pool {np.round(pool, 2).tolist()}; '
+          f'scale sqrt(n/(n-2)) = {np.sqrt(n / (n - 2)):.4f}')
+    fig, (ax1, ax2) = plt.subplots(1, 2)
+    ax1.plot(x, y, 'o', color='k', ms=5, label='data', zorder=3)
+    ax1.plot(x, fit, color='k', lw=1.2, label='fitted line')
+    slopes = {}
+    for name, make, col in kinds:
+        # one replicate shown and printed
+        yy, idx = make()
+        xx = x if idx is None else x[idx]
+        bb, aa = np.polyfit(xx, yy, 1)
+        print(f'  one {name} replicate: x {xx.astype(int).tolist()}, y {np.round(yy, 2).tolist()}; slope {bb:.4f}')
+        if idx is None:
+            ax1.plot(xx, yy, 'o', mfc='none', color=col, ms=6, label=f'a {name} data set')
+            ax1.plot(x, aa + bb * x, color=col, lw=1, ls='--')
+        sl = []
+        for _ in range(B):
+            yy, idx = make()
+            xx = x if idx is None else x[idx]
+            if np.ptp(xx) == 0:
+                continue                                # all eleven draws at one x: no slope
+            sl.append(np.polyfit(xx, yy, 1)[0])
+        sl = np.sort(np.array(sl))
+        slopes[name] = sl
+        lo, hi = np.quantile(sl, [0.025, 0.975])
+        print(f'  {name}: {sl.size} replicates, slope median {np.median(sl):.4f}, sd {sl.std(ddof=1):.4f}, '
+              f'95% interval {lo:.3f} to {hi:.3f}')
+    ax1.set_xlabel('x')
+    ax1.set_ylabel('y')
+    ax1.legend(fontsize=7, loc='upper left')
+    bins = np.linspace(min(v.min() for v in slopes.values()), max(v.max() for v in slopes.values()), 40)
+    for name, _, col in kinds:
+        ax2.hist(slopes[name], bins=bins, histtype='step', color=col, lw=1.4, label=name)
+        lo, hi = np.quantile(slopes[name], [0.025, 0.975])
+        for v in (lo, hi):
+            ax2.axvline(v, color=col, lw=0.8, ls=':')
+    ax2.axvline(b, color='k', lw=1, label=f'fitted slope {b:.2f}')
+    ax2.set_xlabel('slope b of each replicate')
+    ax2.set_ylabel('replicates')
+    ax2.legend(fontsize=7, loc='upper left')
+    sxx = float(((x - x.mean()) ** 2).sum())
+    print(f'  for comparison: t interval {b - 2.2622 * s / np.sqrt(sxx):.3f} to {b + 2.2622 * s / np.sqrt(sxx):.3f}')
+    save('basics_bootstrap', (8.0, 3.4))
+
+
 def basics_overfit():
     """Section 2.6: the straight line against a polynomial of degree 7 on the same eleven points."""
     x, y = line_data()
@@ -867,6 +939,7 @@ if __name__ == '__main__':
     basics_local_minima()
     basics_repeats()
     basics_band()
+    basics_bootstrap()
     basics_overfit()
     time_course()
     first_fit()
