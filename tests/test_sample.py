@@ -148,3 +148,29 @@ def test_nuts_closed_form_and_continue():
     one = q.sample(n=600, chains=2, start=[[0, 0]], method='nuts', warmup=200, seed=5, burn_in=0)
     a = q.sample(n=300, chains=2, start=[[0, 0]], method='nuts', warmup=200, seed=5, burn_in=0)
     np.testing.assert_array_equal(a.continue_(300).draws, one.draws)
+
+
+def test_modelfitter_sample_step():
+    import matplotlib
+    matplotlib.use('Agg')
+    import matplotlib.pyplot as plt
+    f = fit.ModelFitter().add_model(FRONT)
+    f.add_parameter('k1', 0.001, 1000)
+    f.add_parameter('k2', 0.001, 1000)
+    f.add_measurements('S1', T, S1)
+    with pytest.raises(ValueError, match='fit first'):
+        f.sample()
+    r = f.fit()
+    with pytest.raises(ValueError, match='sample first'):
+        f.plot_posterior()
+    s = f.sample(n=2000, seed=1)
+    assert s.ids == ['k1', 'k2', 'sigma'] and not s.flagged
+    assert s.median_linear[0] == pytest.approx(r.values['k1'], rel=0.05)
+    f.plot_posterior()
+    f.plot_posterior(corner=True)
+    plt.close('all')
+    f.set_error(0.8)  # the problem changed: the last fit is not its fit
+    with pytest.raises(ValueError, match='fit again'):
+        f.sample()
+    f.fit()
+    assert f.sample(n=500, seed=1).ids == ['k1', 'k2']

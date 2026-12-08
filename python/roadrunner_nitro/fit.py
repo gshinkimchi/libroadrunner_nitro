@@ -1719,6 +1719,12 @@ class ModelFitter:
     other column a measured quantity named in its header. Optional steps: set_error (the measurement error,
     else estimated), add_prior, and set_variable (measurements against a model symbol instead of time). Each
     step checks its input at once, so a mistake is reported where it is made.
+
+    After the fit, the posterior (Bayesian sampling, chains started at the fit):
+
+        s = f.sample()                              # credible intervals and diagnostics
+        print(s)
+        f.plot_posterior()                          # histograms, with the fit's intervals for comparison
     """
 
     def __init__(self):
@@ -1730,6 +1736,8 @@ class ModelFitter:
         self._sigma = None      # None, a number, or {quantity: number}
         self._priors = {}
         self._x = 'time'
+        self._fitted = None     # (inputs snapshot, ModelFit) of the last fit
+        self._posterior = None  # the last sample
 
     # -------- the pieces
 
@@ -1898,9 +1906,48 @@ class ModelFitter:
                     table[c].append(yv if c == q else np.nan)
         data = {xname: np.array(xs)}
         data.update({c: np.array(v) for c, v in table.items()})
-        return fit_model(self._sbml, data, dict(self._params), sigma=self._sigma, n_starts=n_starts, seed=seed,
-                         level=level, global_method=global_method, priors=dict(self._priors) or None, x=self._x,
-                         method=method, threads=threads)
+        result = fit_model(self._sbml, data, dict(self._params), sigma=self._sigma, n_starts=n_starts, seed=seed,
+                           level=level, global_method=global_method, priors=dict(self._priors) or None, x=self._x,
+                           method=method, threads=threads)
+        self._fitted = (self._snapshot(), result)
+        self._posterior = None
+        return result
+
+    def _snapshot(self):
+        """The inputs as they stand, to tell whether the last fit is still theirs."""
+        sigma = dict(self._sigma) if isinstance(self._sigma, dict) else self._sigma
+        return (self._sbml, dict(self._params), [(q, x.tobytes(), y.tobytes()) for q, x, y in self._meas], sigma,
+                dict(self._priors), self._x)
+
+    # -------- the posterior
+
+    def sample(self, n=None, method='metropolis', chains=4, seed=0, threads=0, callback=None):
+        """Samples of the posterior of the fitted parameters, the chains started at the last fit (call fit first):
+        the same as ModelFit.sample. Credible intervals, correlations and diagnostics; print the result, or draw
+        it with plot_posterior. The measurement error is sampled too when it was estimated. method: 'metropolis'
+        (default; n defaults to 10 000 iterations per chain) or 'nuts' (n defaults to 1000 draws). Returns a
+        SampleResult."""
+        fitted = getattr(self, '_fitted', None)
+        if fitted is None:
+            raise ValueError('sample: fit first (fit): the chains start at the best fit')
+        if fitted[0] != self._snapshot():
+            raise ValueError('sample: the model, parameters, measurements, error or priors changed since the last fit: '
+                             'fit again first (fit)')
+        self._posterior = fitted[1].sample(n=n, chains=chains, seed=seed, threads=threads, callback=callback,
+                                           method=method)
+        return self._posterior
+
+    def plot_posterior(self, ids=None, corner=False):
+        """Draw the last sample (call sample first): a histogram of each parameter's posterior with its median and
+        credible interval, and the fit's own interval for comparison (profile or Fisher, dotted red). corner=True:
+        each pair of parameters as well, which shows their correlations. Needs matplotlib; returns the axes."""
+        s = getattr(self, '_posterior', None)
+        if s is None:
+            raise ValueError('plot_posterior: sample first (sample)')
+        if corner:
+            return s.plot_corner(ids)
+        r = self._fitted[1]
+        return s.plot_marginals(ids, compare=r.profile if r.profile is not None else r.fisher)
 
     def __repr__(self):
         n = sum(len(x) for _, x, _ in self._meas)

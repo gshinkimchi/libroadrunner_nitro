@@ -17,6 +17,8 @@ release. Plots need matplotlib; tables need pandas.
   [profile likelihood](#15-profile-likelihood) | [bootstrap](#16-bootstrap) | [prediction bands](#17-prediction-bands)
 - More: [priors](#18-priors) | [residuals](#19-residual-diagnostics) | [comparing models](#20-comparing-models) |
   [long fits](#21-long-fits) | [pre-equilibration](#22-starting-from-a-steady-state)
+- Bayesian: [posterior sampling](#23-posterior-sampling-mcmc) | [the Laplace approximation](#24-the-laplace-approximation) |
+  [NUTS, continuing, saving](#25-nuts-continuing-and-saving-a-run)
 
 ## Setup: a model and data
 
@@ -189,6 +191,15 @@ f.add_measurements('S2', data['time'], data['S2'])
 f.set_error(0.5)          # optional: a known error (else it is estimated)
 r = f.fit()
 print(r.values)
+```
+
+Then, as a further step, the posterior: Bayesian sampling with the chains started at the fit (recipe 23 explains
+it). `sample` needs a fit first, and a fit of the problem as it stands now.
+
+```python
+s = f.sample()            # 4 chains of 10 000 iterations
+print(s)                  # credible intervals and diagnostics
+f.plot_posterior()        # each parameter's posterior, with the fit's interval
 ```
 
 ## 9. Several experiments
@@ -406,4 +417,58 @@ tq = np.array([0.5, 1, 2, 4, 8.0])
 s1 = 2.0 * (5 - 4 * np.exp(-0.5 * tq))      # S1 for k1 = 1, k2 = 0.5, from S1(0) = 2
 q.add_measurements('stimulus', 'S1_obs', tq, s1, preequilibration='rest')
 print(q.fit(n_starts=5, seed=1).best_linear)
+```
+
+## 23. Posterior sampling (MCMC)
+
+Samples of the posterior, the parameter values in proportion to how well they fit the data (and the priors), give
+credible intervals, the correlations between parameters, and any quantity computed from them. A multistart fit
+runs first and the chains start at its optima, so the sampler does not have to search for the region of good fits
+(a sampler started at random can spend days on that). `ModelFit.sample` starts from that fit; the measurement error
+is sampled too when it was estimated.
+
+```python
+r = fit.fit_model(model, data, ['k1', 'k2', 'k3'])
+s = r.sample(n=4000, seed=1)       # 4 chains; the default n is 10 000
+print(s)                           # median, credible interval, R-hat and ESS per parameter
+print(s.flagged)                   # parameters not yet to be trusted: empty when converged
+print(s.intervals_linear['k1'])    # (lower, upper)
+s.plot_trace()                     # the chains over the run
+s.plot_marginals(compare=r.fisher) # the posteriors, with the Fisher intervals
+s.plot_corner()                    # each pair of parameters
+
+# any quantity from the draws, here the steady state of S1, X0 k1 / k2
+k = s.samples_linear
+print(np.percentile(10 * k[:, 0] / k[:, 1], [2.5, 50, 97.5]))
+```
+
+R-hat near 1 (at most 1.01) and an effective sample size (ESS) of at least 100 per chain mean the summary can be
+trusted; a flagged parameter needs a longer run (`s.continue_(n)`) or a look at its profile.
+
+## 24. The Laplace approximation
+
+The posterior as a Gaussian at the optimum, from the curvature of the objective there: instant, and good when the
+posterior is close to Gaussian. It also lists parameters the data barely determine; `sample` uses it to shape its
+first steps and warns about those parameters.
+
+```python
+lap = r.laplace()
+print(lap)                         # value and interval per parameter
+print(lap.poorly_determined)       # [] when every parameter is determined
+print(lap.corr)                    # correlations
+```
+
+## 25. NUTS, continuing and saving a run
+
+On a problem built with `Problem` (here `p` and `theta` of recipe 9), `sample` fits first unless it is given a
+start. `method='nuts'` uses the No-U-Turn sampler on the exact gradients: fewer, far less correlated draws, best for
+long, curved or strongly correlated posteriors.
+
+```python
+u = p.sample(method='nuts', start=theta, seed=1)   # 1000 warm-up, then 1000 draws per chain
+print(u)                           # also divergences and tree depth
+u2 = u.continue_(500)              # 500 more draws per chain, as one longer run
+u2.to_json('posterior.json')
+back = fit.SampleResult.from_json('posterior.json')
+print(back.intervals_linear)
 ```

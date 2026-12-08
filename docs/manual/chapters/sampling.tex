@@ -140,6 +140,24 @@ the estimation scales) and \code{samples\_linear}; \code{chains} (chains $\times
 \code{plot\_marginals} and \code{plot\_corner}. \code{hpd=True} gives highest-density intervals (the shortest
 interval holding 95\%) instead of equal-tailed ones.
 
+\paragraph{Step by step.} With \code{ModelFitter} (section~\ref{sec:modelfitter}) sampling is one more step after
+the fit:
+
+\begin{lstlisting}[language=Python]
+result = f.fit()
+s = f.sample()             # the chains start at this fit
+print(s)
+f.plot_posterior()         # histograms; corner=True: each pair too
+\end{lstlisting}
+
+\code{plot\_posterior} draws figure~\ref{fig:samplefirst}, with the fit's own intervals for comparison, and with
+\code{corner=True} figure~\ref{fig:samplecorner}.
+
+\code{f.sample()} refuses to run before \code{f.fit()}, or when a step since (a parameter, a measurement, the error
+or a prior) has changed the problem: the chains must start at the best fit of the problem as it stands. In a class
+this makes the order of the method visible: first the optimizer finds the best fit, then the sampler explores
+around it.
+
 \section{The Laplace approximation}
 \label{sec:laplace}
 
