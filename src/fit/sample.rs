@@ -24,13 +24,41 @@
 //! can be continued for more iterations.
 use super::global::{normal, stream};
 use super::optimize::{in_pool, normal_quantile};
+use super::nuts::{self, NutsState};
 use super::problem::Problem;
 use crate::model::Rng;
 use rayon::prelude::*;
 
+/// Which sampler.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sampler {
+    /// adaptive Metropolis inside parallel tempering
+    Metropolis,
+    /// the No-U-Turn sampler on the exact gradients (module nuts)
+    Nuts,
+}
+
+impl Sampler {
+    pub fn parse(s: &str) -> Result<Sampler, String> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "metropolis" | "am" | "adaptive-metropolis" | "pt" => Ok(Sampler::Metropolis),
+            "nuts" | "hmc" => Ok(Sampler::Nuts),
+            _ => Err(format!("unknown sampler '{s}' (metropolis, nuts)")),
+        }
+    }
+}
+
 /// Sampling settings.
 #[derive(Clone, Debug)]
 pub struct SampleOptions {
+    /// the sampler (Metropolis: the options below; Nuts: n recorded draws after `warmup`, temperatures unused)
+    pub sampler: Sampler,
+    /// NUTS: warm-up iterations (step size and metric tuning; not recorded)
+    pub warmup: usize,
+    /// NUTS: trajectories of at most 2^max_depth leapfrog steps
+    pub max_depth: usize,
+    /// NUTS: the acceptance the step size is tuned toward
+    pub target_accept: f64,
     /// iterations per chain in this call (all recorded; burn-in is removed from the summary)
     pub n: usize,
     /// independent ensembles (for R-hat)
@@ -63,7 +91,8 @@ pub struct SampleOptions {
 impl Default for SampleOptions {
     fn default() -> SampleOptions {
         SampleOptions { n: 10_000, chains: 4, temperatures: 6, max_temperature: 1e3, adapt_ladder: true, burn_in: None,
-                        thin: 1, seed: 0, threads: 0, start: vec![], level: 0.95, hpd: false, cov: None }
+                        thin: 1, seed: 0, threads: 0, start: vec![], level: 0.95, hpd: false, cov: None, sampler: Sampler::Metropolis,
+                        warmup: 1000, max_depth: 10, target_accept: 0.8 }
     }
 }
 
@@ -109,6 +138,8 @@ pub struct SampleState {
     pub draws: Vec<Vec<f64>>,
     pub logpost: Vec<Vec<f64>>,
     pub evaluations: usize,
+    /// NUTS runs: the chains' state (positions, metric, step size)
+    pub nuts: Option<NutsState>,
 }
 
 /// Per-parameter summary.
@@ -141,6 +172,10 @@ pub struct Samples {
     pub hpd: bool,
     /// cancelled by the progress callback before all iterations ran
     pub cancelled: bool,
+    /// NUTS: per chain, divergent transitions, the step size and the mean tree depth (empty for Metropolis)
+    pub divergences: Vec<usize>,
+    pub step_size: Vec<f64>,
+    pub mean_tree_depth: Vec<f64>,
     pub state: SampleState,
 }
 
@@ -152,7 +187,7 @@ impl Samples {
     }
     /// Parameters whose R-hat exceeds 1.01 or whose bulk or tail effective sample size is below 100 per ensemble.
     pub fn flagged(&self) -> Vec<usize> {
-        let m = 100.0 * self.state.chains.len() as f64;
+        let m = 100.0 * self.state.draws.len() as f64;
         (0..self.ids.len()).filter(|&i| { let s = &self.summary[i]; !(s.rhat <= 1.01) || !(s.ess_bulk >= m) || !(s.ess_tail >= m) }).collect()
     }
 }
@@ -170,6 +205,8 @@ fn target(p: &Problem, lb: &[f64], ub: &[f64], x: &[f64]) -> Option<(f64, f64)> 
 }
 
 /// Lower Cholesky factor of a (d x d), with a small ridge until it is positive definite.
+pub(super) fn cholesky_pub(a: &[f64], d: usize) -> Vec<f64> { cholesky(a, d) }
+
 fn cholesky(a: &[f64], d: usize) -> Vec<f64> {
     let tr = (0..d).map(|i| a[i * d + i].abs()).sum::<f64>() / d.max(1) as f64;
     let mut ridge = 1e-10 * tr.max(1e-300);
@@ -284,6 +321,7 @@ pub fn sample(p: &Problem, o: &SampleOptions, resume: Option<SampleState>, progr
     if !(o.level > 0.0 && o.level < 1.0) { return Err("level must be in (0, 1)".into()); }
     if o.thin == 0 { return Err("thin must be at least 1".into()); }
     let (lb, ub) = p.bounds();
+    if o.sampler == Sampler::Nuts || resume.as_ref().is_some_and(|s| s.nuts.is_some()) { return sample_nuts(p, o, resume, progress); }
     let mut st = match resume {
         Some(s) => {
             if s.chains.first().map_or(true, |c| c[0].x.len() != d) { return Err("the state to resume belongs to another problem".into()); }
@@ -310,7 +348,7 @@ pub fn sample(p: &Problem, o: &SampleOptions, resume: Option<SampleState>, progr
                 betas: vec![betas_of(&w, o.max_temperature); o.chains], ladder: vec![w; o.chains], t_max: o.max_temperature,
                 swap_rate: vec![vec![0.0; o.temperatures - 1]; o.chains],
                 swaps: (0..o.chains).map(|c| stream(o.seed ^ 0x5A5A_5A5A_5A5A_5A5A, c)).collect(),
-                iterations: 0, draws: vec![vec![]; o.chains], logpost: vec![vec![]; o.chains], evaluations: o.chains * o.temperatures,
+                iterations: 0, draws: vec![vec![]; o.chains], logpost: vec![vec![]; o.chains], evaluations: o.chains * o.temperatures, nuts: None,
                 chains,
             }
         }
@@ -366,12 +404,51 @@ pub fn sample(p: &Problem, o: &SampleOptions, resume: Option<SampleState>, progr
             }
         }
     })?;
-    summarise(p, st, o, cancelled)
+    let acceptance = st.chains.iter().map(|e| e[0].accepted as f64 / e[0].proposed.max(1) as f64).collect();
+    summarise(p, st, o, cancelled, acceptance)
 }
 
-fn summarise(p: &Problem, st: SampleState, o: &SampleOptions, cancelled: bool) -> Result<Samples, String> {
+/// The NUTS path of `sample`: warm-up (new runs), n recorded draws per chain, the shared summary.
+fn sample_nuts(p: &Problem, o: &SampleOptions, resume: Option<SampleState>, progress: Option<SampleProgress>) -> Result<Samples, String> {
     let d = p.n_free();
-    let nc = st.chains.len();
+    let (mut st, nst) = match resume {
+        Some(mut s) => { let n = s.nuts.take().ok_or("this run is not a NUTS run")?; (s, Some(n)) }
+        None => {
+            if o.chains == 0 { return Err("at least one chain".into()); }
+            (SampleState { chains: vec![], betas: vec![], ladder: vec![], swap_rate: vec![], swaps: vec![], t_max: 1.0, iterations: 0,
+                           draws: vec![vec![]; o.chains], logpost: vec![vec![]; o.chains], evaluations: 0, nuts: None }, None)
+        }
+    };
+    let starts = if o.start.is_empty() { vec![p.nominal()] } else { o.start.clone() };
+    if let Some(s) = starts.iter().find(|s| s.len() != d) { return Err(format!("a starting point has {} values, expected {d}", s.len())); }
+    if o.cov.as_ref().is_some_and(|c| c.len() != d * d) { return Err(format!("the covariance must be {d} x {d}")); }
+    let warm = nst.is_none();
+    let total = o.n + if warm { o.warmup } else { 0 };
+    let cancel = |done: usize, acc: f64| -> bool {
+        match progress { Some(f) if done % (total / 100).max(1) == 0 || done == total => f(done, total, acc), _ => false }
+    };
+    let chains = if warm { o.chains } else { st.draws.len() };
+    let leap0: usize = nst.as_ref().map_or(0, |s| s.chains.iter().map(|c| c.leapfrogs).sum());
+    let (draws, lps, ns, cancelled) = nuts::run(p, o.n, o.warmup, chains, o.seed, o.threads, &starts, o.cov.as_deref(), o.max_depth,
+                                                o.target_accept, nst, &cancel)?;
+    let kept = draws.first().map_or(0, |v| v.len() / d);
+    for (c, (dr, lp)) in draws.into_iter().zip(lps).enumerate() { st.draws[c].extend(dr); st.logpost[c].extend(lp); }
+    st.iterations += kept;
+    st.evaluations += ns.chains.iter().map(|c| c.leapfrogs).sum::<usize>() - leap0;
+    let acceptance = ns.chains.iter().map(|c| c.accept_sum / c.iterations.max(1) as f64).collect();
+    let (divergences, step_size, depth) = (ns.chains.iter().map(|c| c.divergences).collect(), ns.chains.iter().map(|c| c.step).collect(),
+                                           ns.chains.iter().map(|c| c.depth_sum as f64 / c.iterations.max(1) as f64).collect());
+    st.nuts = Some(ns);
+    let mut o2 = o.clone();
+    if o2.burn_in.is_none() { o2.burn_in = Some(0); } // warm-up is not recorded
+    let mut s = summarise(p, st, &o2, cancelled, acceptance)?;
+    (s.divergences, s.step_size, s.mean_tree_depth) = (divergences, step_size, depth);
+    Ok(s)
+}
+
+fn summarise(p: &Problem, st: SampleState, o: &SampleOptions, cancelled: bool, acceptance: Vec<f64>) -> Result<Samples, String> {
+    let d = p.n_free();
+    let nc = st.draws.len();
     let n = st.draws[0].len() / d;
     if n < 4 { return Err("too few recorded iterations to summarise (at least 4)".into()); }
     let (burn_in, burn_in_failed) = match o.burn_in {
@@ -394,8 +471,8 @@ fn summarise(p: &Problem, st: SampleState, o: &SampleOptions, cancelled: bool) -
         let (rhat, ess_bulk, ess_tail) = diagnostics(&chains);
         ParamSummary { mean, median: quantile(&all, 0.5), sd, lower, upper, rhat, ess_bulk, ess_tail }
     }).collect();
-    let acceptance = st.chains.iter().map(|e| e[0].accepted as f64 / e[0].proposed.max(1) as f64).collect();
-    Ok(Samples { ids, burn_in, burn_in_failed, summary, acceptance, level: o.level, hpd: o.hpd, cancelled, state: st })
+    Ok(Samples { ids, burn_in, burn_in_failed, summary, acceptance, level: o.level, hpd: o.hpd, cancelled, divergences: vec![],
+                 step_size: vec![], mean_tree_depth: vec![], state: st })
 }
 
 /// Sample quantile of sorted values (linear interpolation, R's type 7).
@@ -629,6 +706,49 @@ mod tests {
         assert_eq!(l.poor_directions, 1);
         assert_eq!(l.determined, vec![false, false]);
         assert!(l.cov.iter().all(|v| v.is_finite()) && l.sd.iter().all(|&v| v <= 9.9 + 1e-9));
+    }
+
+    fn linear_gaussian() -> (Problem, [f64; 2], [f64; 2]) {
+        let (sig, ts): (f64, [f64; 6]) = (0.5, [0.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
+        let data: Vec<(f64, f64)> = ts.iter().map(|&t| (t, 0.7 + 0.4 * t + 0.3 * (1.3 * t + 0.5).sin())).collect();
+        let p = problem("a + b*time", vec![par("a", -50.0, 50.0, 1.0, normal_prior(1.0, 2.0)), par("b", -50.0, 50.0, 0.0, normal_prior(0.0, 1.0))], &data, sig);
+        let (mut p11, mut p12, mut p22, mut r1, mut r2) = (1.0 / 4.0, 0.0, 1.0, 1.0 / 4.0, 0.0);
+        for &(t, y) in &data { p11 += 1.0 / (sig * sig); p12 += t / (sig * sig); p22 += t * t / (sig * sig); r1 += y / (sig * sig); r2 += t * y / (sig * sig); }
+        let det = p11 * p22 - p12 * p12;
+        let (c11, c12, c22) = (p22 / det, -p12 / det, p11 / det);
+        (p, [c11 * r1 + c12 * r2, c12 * r1 + c22 * r2], [c11.sqrt(), c22.sqrt()])
+    }
+
+    /// NUTS reproduces the linear-Gaussian posterior from 1000 draws per chain (after 500 warm-up), with and without
+    /// the Laplace metric; no divergences.
+    #[test]
+    fn nuts_linear_gaussian() {
+        let (p, mean, sd) = linear_gaussian();
+        let lap = crate::fit::laplace(&p, &[0.7, 0.45]).unwrap();
+        for cov in [None, Some(lap.cov.clone())] {
+            let o = SampleOptions { sampler: Sampler::Nuts, n: 1_000, warmup: 500, chains: 4, seed: 3, start: vec![vec![0.0, 0.0]], cov, ..Default::default() };
+            let s = sample(&p, &o, None, None).unwrap();
+            assert!(s.flagged().is_empty(), "flagged {:?} {:?}", s.flagged(), s.summary);
+            assert_eq!(s.divergences.iter().sum::<usize>(), 0);
+            for i in 0..2 {
+                let su = &s.summary[i];
+                assert!((su.mean - mean[i]).abs() < 4.0 * sd[i] / su.ess_bulk.sqrt(), "mean {i}: {} vs {}", su.mean, mean[i]);
+                assert!((su.sd / sd[i] - 1.0).abs() < 0.08, "sd {i}: {} vs {}", su.sd, sd[i]);
+            }
+        }
+    }
+
+    /// NUTS: the same draws on 1 and 4 threads; a continued run equals one longer run.
+    #[test]
+    fn nuts_reproducible_and_resumable() {
+        let (p, _, _) = linear_gaussian();
+        let o = SampleOptions { sampler: Sampler::Nuts, n: 200, warmup: 200, chains: 3, seed: 8, start: vec![vec![0.0, 0.0]], ..Default::default() };
+        let one = sample(&p, &SampleOptions { threads: 1, ..o.clone() }, None, None).unwrap();
+        let four = sample(&p, &SampleOptions { threads: 4, ..o.clone() }, None, None).unwrap();
+        assert_eq!(one.state.draws, four.state.draws);
+        let a = sample(&p, &SampleOptions { n: 100, ..o.clone() }, None, None).unwrap();
+        let b = sample(&p, &SampleOptions { n: 100, ..o.clone() }, Some(a.state), None).unwrap();
+        assert_eq!(b.state.draws, one.state.draws);
     }
 
     /// y = a^2 t: a and -a fit equally well. Parallel tempering, started at +a, visits both modes about equally;

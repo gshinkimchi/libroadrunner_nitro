@@ -14,6 +14,7 @@ pub mod laplace;
 pub mod lbfgsb;
 pub mod lm;
 pub mod nm;
+pub mod nuts;
 pub mod optimize;
 pub mod petab;
 pub mod petab2;
@@ -30,7 +31,7 @@ pub use global::{Global, GlobalOptions, GlobalResult};
 pub use predict::{PredPoint, Prediction};
 pub use optimize::{fisher, fisher_dof, interval_multiplier, t_quantile, fit, fit_observed, EvalProgress, FitOptions, FitResult, Fisher, GlobalSummary, Method, StartResult};
 pub use laplace::{hessian, laplace, Laplace};
-pub use sample::{sample, ParamSummary, SampleOptions, SampleProgress, SampleState, Samples};
+pub use sample::{sample, ParamSummary, SampleOptions, SampleProgress, SampleState, Sampler, Samples};
 pub use profile::{profile, End, ParamProfile, ProfileOptions, ProfilePoint, Profiles};
 pub use problem::{Data, Eval, LazyProblem, Measurement, Prior, PriorKind, Noise, ObservableDef, ParamDef, Problem, ProblemDef, Scale, Value};
 

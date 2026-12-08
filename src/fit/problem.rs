@@ -1024,6 +1024,17 @@ impl Problem {
                 Scale::Log10 => x[f] * std::f64::consts::LN_10 + std::f64::consts::LN_10.ln(),
             }).sum()
     }
+    /// Derivative of sampling_log_jacobian with respect to each free parameter (constant: 1 on a log scale, ln 10
+    /// on log10, for parameters whose prior is on their linear value).
+    pub fn sampling_log_jacobian_grad(&self) -> Vec<f64> {
+        use PriorKind::*;
+        let mut g = vec![0.0; self.free.len()];
+        for &(f, ref pr) in &self.priors {
+            if matches!(pr.kind, ParameterScaleUniform | ParameterScaleNormal | ParameterScaleLaplace) { continue; }
+            g[f] = match self.params[self.free[f]].scale { Scale::Lin => 0.0, Scale::Log => 1.0, Scale::Log10 => std::f64::consts::LN_10 };
+        }
+        g
+    }
     /// Nominal values of the free parameters on their scales.
     pub fn nominal(&self) -> Vec<f64> { self.free.iter().map(|&j| { let p = &self.params[j]; p.scale.scale(p.nominal) }).collect() }
 

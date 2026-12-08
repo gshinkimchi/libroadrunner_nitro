@@ -420,8 +420,9 @@ class Problem:
         d = self._p.laplace(self._theta(theta))
         return LaplaceResult(scales=self.scales, bounds=self.bounds, level=float(level), **d)
 
-    def sample(self, n=10000, chains=4, start=None, temperatures=6, burn_in='auto', seed=0, threads=0, level=0.95,
-               hpd=False, thin=1, max_temperature=1e3, callback=None, proposal='laplace'):
+    def sample(self, n=None, chains=4, start=None, temperatures=6, burn_in='auto', seed=0, threads=0, level=0.95,
+               hpd=False, thin=1, max_temperature=1e3, callback=None, proposal='laplace', method='metropolis', warmup=1000,
+               max_depth=10, target_accept=0.8):
         """Samples of the posterior: the likelihood times the priors, on the parameters' scales (a parameter without a
         prior is uniform within its bounds on its scale). Gives credible intervals, the joint shape of the
         uncertainty (correlations, curved or several-moded regions) and diagnostics that say whether to trust it.
@@ -435,6 +436,14 @@ class Problem:
         ones. callback(done, total, acceptance) is called about 100 times; returning True stops the run early (the
         samples so far are kept). Chains run in parallel; the same seed gives the same samples whatever the number of
         threads. Continue a run with SampleResult.continue_(n).
+
+        method: 'metropolis' (default): adaptive Metropolis inside parallel tempering, as described above; n defaults to
+        10 000. 'nuts': the No-U-Turn sampler (Hamiltonian Monte Carlo on the exact gradients): warmup iterations
+        tune its step size and metric (not recorded), then n draws per chain (default 1000); each draw costs up to
+        2^max_depth gradient evaluations but moves far along curved or correlated posteriors, where Metropolis
+        crawls; no tempering (temperatures unused), so it does not hop between separate modes. Its result reports
+        divergences (transitions whose energy error blew up: the posterior has regions too curved for the step size;
+        raise target_accept, e.g. 0.95), the step sizes and mean tree depths.
 
         proposal: 'laplace' (default) shapes the first proposals with the Laplace approximation at the first starting
         point (the size and orientation of the posterior near the optimum, from the objective's Hessian), so the
@@ -461,10 +470,16 @@ class Problem:
                           'the profiles; informative priors or fewer parameters help.', stacklevel=2)
         b = -1 if burn_in == 'auto' else int(burn_in)
         cov = None if lap is None else [float(v) for v in np.asarray(lap.cov).ravel()]
+        if method not in ('metropolis', 'nuts'):
+            raise ValueError("method: 'metropolis' or 'nuts'")
+        if n is None:
+            n = 1000 if method == 'nuts' else 10000
         d, state = self._p.sample(int(n), int(chains), int(temperatures), float(max_temperature), True, b, int(thin),
-                                  int(seed), int(threads), starts, float(level), bool(hpd), callback, None, cov)
+                                  int(seed), int(threads), starts, float(level), bool(hpd), callback, None, cov, method,
+                                  int(warmup), int(max_depth), float(target_accept))
         opts = dict(chains=chains, temperatures=temperatures, max_temperature=max_temperature, burn_in=b, thin=thin,
-                    seed=seed, threads=threads, level=level, hpd=hpd)
+                    seed=seed, threads=threads, level=level, hpd=hpd, method=method, warmup=warmup, max_depth=max_depth,
+                    target_accept=target_accept)
         r = SampleResult(d, self, state, opts)
         r.laplace = lap
         r.poorly_determined = [] if lap is None else list(lap.poorly_determined)
@@ -807,6 +822,10 @@ class SampleResult:
         self.hpd = bool(d['hpd'])
         self.cancelled = bool(d['cancelled'])
         self.laplace = None  # the LaplaceResult that shaped the first proposals (Problem.sample sets it)
+        self.method = d.get('sampler', 'metropolis')
+        self.divergences = list(d.get('divergences', []))
+        self.step_size = list(map(float, d.get('step_size', [])))
+        self.mean_tree_depth = list(map(float, d.get('mean_tree_depth', [])))
         self.poorly_determined = list(d.get('poorly_determined', []))
 
     @property
@@ -861,7 +880,9 @@ class SampleResult:
         o = self._opts
         d, state = self._problem._p.sample(int(n), int(o['chains']), int(o['temperatures']), float(o['max_temperature']), True,
                                            int(o['burn_in']), int(o['thin']), int(o['seed']), int(o['threads']), [],
-                                           float(o['level']), bool(o['hpd']), callback, self._state)
+                                           float(o['level']), bool(o['hpd']), callback, self._state, None,
+                                           o.get('method', 'metropolis'), int(o.get('warmup', 1000)), int(o.get('max_depth', 10)),
+                                           float(o.get('target_accept', 0.8)))
         return SampleResult(d, self._problem, state, o)
 
     def to_dataframe(self):
@@ -976,7 +997,12 @@ class SampleResult:
             flag = '  (not converged: run longer)' if i in self.flagged else ''
             lines.append(f'  {i:<{w}}  median {self.median_linear[k]:.6g}  [{self.lower_linear[k]:.6g}, {self.upper_linear[k]:.6g}]'
                          f'  R-hat {self.rhat[k]:.3f}  ESS {self.ess_bulk[k]:.0f}{flag}')
-        lines.append(f'  acceptance {", ".join(f"{a:.2f}" for a in self.acceptance)}')
+        lines.append(f'  sampler {self.method}; acceptance {", ".join(f"{a:.2f}" for a in self.acceptance)}')
+        if self.method == 'nuts':
+            lines.append(f'  divergences {sum(self.divergences)}; mean tree depth '
+                         f'{", ".join(f"{v:.1f}" for v in self.mean_tree_depth)}')
+            if sum(self.divergences):
+                lines.append('  divergent transitions: regions too curved for the step size (raise target_accept, e.g. 0.95)')
         if self.poorly_determined:
             lines.append(f'  poorly determined by the data: {", ".join(self.poorly_determined)} (their posterior follows the bounds)')
         if self.burn_in_failed:

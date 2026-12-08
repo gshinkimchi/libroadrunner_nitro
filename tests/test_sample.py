@@ -132,3 +132,19 @@ def test_sample_warns_about_poorly_determined_parameters():
     with pytest.warns(UserWarning, match='poorly determined'):
         s = q.sample(n=500, chains=2, start=[[1.0, 2.0]], seed=1)
     assert s.poorly_determined == ['a', 'b'] and 'poorly determined' in repr(s)
+
+
+def test_nuts_closed_form_and_continue():
+    q, mean, cov = linear_problem()
+    s = q.sample(n=3000, chains=4, start=[[0, 0], [2, 1]], method='nuts', warmup=500, seed=2)
+    assert s.method == 'nuts' and not s.flagged and sum(s.divergences) == 0
+    assert min(s.step_size) > 0 and all(1 <= d <= 10 for d in s.mean_tree_depth)
+    sd = np.sqrt(np.diag(cov))
+    for k in range(2):
+        assert abs(s.mean[k] - mean[k]) < 4 * sd[k] / np.sqrt(s.ess_bulk[k]), (k, s.mean[k], mean[k])
+    np.testing.assert_allclose(s.sd, sd, rtol=0.07)
+    assert 'divergences' in repr(s)
+    # continuing a NUTS run equals one longer run
+    one = q.sample(n=600, chains=2, start=[[0, 0]], method='nuts', warmup=200, seed=5, burn_in=0)
+    a = q.sample(n=300, chains=2, start=[[0, 0]], method='nuts', warmup=200, seed=5, burn_in=0)
+    np.testing.assert_array_equal(a.continue_(300).draws, one.draws)
