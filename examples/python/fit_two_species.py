@@ -24,14 +24,15 @@ result = fit.fit_model(model, data, ['k1', 'k2', 'k3'])
 print(result)
 
 # Fit of 3 parameters to 21 data points (10 of 10 starts reached the best fit)
-#   k1 = 0.49284    (95% interval 0.4859 to 0.4998)
-#   k2 = 0.29536    (95% interval 0.2906 to 0.3002)
-#   k3 = 0.097288   (95% interval 0.09498 to 0.09965)
+#   k1 = 0.49284    +0.0075/-0.0074  (95% interval 0.4854 to 0.5003)
+#   k2 = 0.29536    +0.0052/-0.0051  (95% interval 0.2903 to 0.3005)
+#   k3 = 0.097288   +/- 0.0025       (95% interval 0.09482 to 0.09982)
 #   measurement error estimated from the scatter of the data: 0.2431
+#   AIC 4.96327, AICc 7.46327, BIC 9.14136
 #
-# The measurement error is estimated from the data: one value shared by both species. From only 21 points it came
-# out at 0.24 against the true 0.3, so these intervals are a little too narrow (k1's and k3's just miss the true
-# values). If you know the error, give it, especially when the species differ in size or were measured
+# The measurement error is estimated from the data: one value shared by both species, with Student's t multiplier
+# for 21 - 3 = 18 degrees of freedom (2.10). From only 21 points it came out at 0.24 against the true 0.3, so these
+# intervals are a little too narrow (k3's just misses the true value). If you know the error, give it, especially when the species differ in size or were measured
 # differently:
 #
 #   result = fit.fit_model(model, data, ['k1', 'k2', 'k3'], sigma={'S1': 0.3, 'S2': 0.3})
