@@ -1506,16 +1506,18 @@ class ModelFit:
         q, start = self._sampler() if self._sampler is not None else (self.problem, self.result)
         return q.laplace(start if isinstance(start, FitResult) else start[0], level=self.level if level is None else level)
 
-    def sample(self, n=10000, chains=4, seed=0, threads=0, level=None, hpd=False, temperatures=6, burn_in='auto',
-               callback=None):
+    def sample(self, n=None, chains=4, seed=0, threads=0, level=None, hpd=False, temperatures=6, burn_in='auto',
+               callback=None, method='metropolis', warmup=1000):
         """Posterior samples of this fit's parameters (Problem.sample), the chains started at the fit. The
         measurement error is sampled with the others when it was estimated (as the parameter 'sigma', on a log10
-        scale); a given error stays fixed. level defaults to the fit's. Returns a SampleResult: print it for the
+        scale); a given error stays fixed. level defaults to the fit's. method: 'metropolis' (default) or 'nuts', with
+        warmup (Problem.sample). Returns a SampleResult: print it for the
         credible intervals, or compare them with the fit's own: r.sample().plot_marginals(compare=r.fisher or
         r.profile)."""
         q, start = self._sampler() if self._sampler is not None else (self.problem, self.result)
         return q.sample(n=n, chains=chains, start=start, temperatures=temperatures, burn_in=burn_in, seed=seed,
-                        threads=threads, level=self.level if level is None else level, hpd=hpd, callback=callback)
+                        threads=threads, level=self.level if level is None else level, hpd=hpd, callback=callback,
+                        method=method, warmup=warmup)
 
     @property
     def times(self):
