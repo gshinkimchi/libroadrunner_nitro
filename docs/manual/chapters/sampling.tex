@@ -10,8 +10,8 @@ assumptions of the Fisher intervals.
 
 The price is computing time and the need to check that the sampling has worked. This chapter explains what is
 computed, how roadrunner\_nitro gets the sampler to the right place quickly (it runs an optimizer first), how to read the
-diagnostics that say whether to trust the result, and what to expect on problems where the data leave many
-parameters undetermined.
+diagnostics that say whether to trust the result, and what to expect on problems where many parameters
+cannot be estimated from the data.
 
 \section{The posterior}
 \label{sec:posterior}
@@ -63,7 +63,7 @@ by default:
         (section~\ref{sec:laplace}). The sampler's first steps are drawn from that shape instead of being learned
         from scratch, so the chains move well from the start, even when parameters are strongly correlated.
   \item \textbf{Check identifiability.} The same Hessian shows directions along which the objective is flat:
-        parameters that the data barely determine. They are listed, with a warning, before any sampling is done
+        parameters that can barely be estimated from the data. They are listed, with a warning, before any sampling is done
         (section~\ref{sec:sloppy}).
 \end{enumerate}
 
@@ -122,7 +122,7 @@ nearly coincides.}
 \includegraphics[width=0.55\textwidth]{sample_corner}
 \caption{\code{s.plot\_corner()}: each pair of parameters below the diagonal, each marginal on it. \code{k1} and
 \code{k2} are strongly correlated: a larger production with a larger degradation gives nearly the same steady
-level, so the data determine their ratio better than either.}
+level, so their ratio can be estimated from the data better than either.}
 \label{fig:samplecorner}
 \end{figure}
 
@@ -220,7 +220,7 @@ less. Two numbers per parameter say how much information the run holds, followin
 Parameters with R-hat above 1.01 or either ESS below 100 per chain are listed in \code{s.flagged} and marked in the
 printout. \textbf{Do not use the summary of a flagged parameter.} The remedies, in order: continue the run
 (section~\ref{sec:continue}); try NUTS (section~\ref{sec:nuts}); look at the trace and the profile, since a
-parameter the data do not determine may never converge in a reasonable time (section~\ref{sec:sloppy}).
+parameter that cannot be estimated from the data may never converge in a reasonable time (section~\ref{sec:sloppy}).
 
 \paragraph{Burn-in.} The first part of each chain, before it settled, is dropped. By default the point is found by
 Geweke's test, as in pyPESTO: from successive starts (0, 5\%, \ldots, 95\% of the chain) the first where the mean
@@ -372,7 +372,7 @@ the upper bound, as its profile does (figure~\ref{fig:sampleboehm}).
 \includegraphics[width=\textwidth]{sample_boehm}
 \caption{\code{s.plot\_marginals(compare=p.profile(r.best))} for the Boehm problem, adaptive Metropolis: the
 posterior of each parameter on its log10 scale, its 95\% credible interval (dashed) and the profile interval
-(dotted red; one end only where the profile is open). Where the data determine a parameter the two agree. The
+(dotted red; one end only where the profile is open). Where a parameter can be estimated from the data the two agree. The
 credible intervals of the three noise standard deviations sit a little higher than the profile intervals: the
 posterior averages over the other parameters, where the profile takes the best of them.}
 \label{fig:sampleboehm}
@@ -442,10 +442,10 @@ NUTS, 1000 + 1000 & 150 s & 55\,842 gradients \\
 \end{tabular}
 \end{center}
 
-\section{When the data leave parameters undetermined}
+\section{Parameters that cannot be estimated}
 \label{sec:sloppy}
 
-Models in systems biology often have more parameters than the data can determine: the fit is good along whole
+Models in systems biology often have more parameters than can be estimated from the data: the fit is good along whole
 curves or surfaces in parameter space \citep{gutenkunst2007}. The profiles of such parameters stay below the
 threshold out to the bounds (section~\ref{sec:intervals}). The posterior then spreads along those curves to the
 bounds, and the sampler has to explore a long, thin, curved region in many dimensions. This is where MCMC takes
@@ -457,7 +457,7 @@ side. The Laplace approximation at the optimum lists 11 of the 19 as poorly dete
 about them before it starts. On 10 cores (the last run on a second computer, 12 cores):
 
 \begin{center}
-\begin{tabularx}{\textwidth}{lrrY}
+\begin{tabularx}{\textwidth}{L{0.24\textwidth}L{0.09\textwidth}L{0.14\textwidth}Y}
 \toprule
 Run & Time & Evaluations & Result \\
 \midrule
@@ -476,17 +476,17 @@ three converged), and the raised \code{target\_accept} removed the divergences. 
 \code{reaction\_6\_k1} and \code{reaction\_5\_k2}, are still far from it, and every trajectory reaches the limit of
 1024 steps, about a thousand gradient evaluations per draw: the region of good fits is long and curved in many
 directions at once. The sampler is working as it should;
-the problem is that the data do not determine most of the parameters, so the posterior is that long, curved
+the problem is that most of the parameters cannot be estimated from the data, so the posterior is that long, curved
 region, out to the bounds. A run long enough to sample it is measured in many hours to days.
 
 What helps:
 
 \begin{itemize}
-  \item \textbf{Look first.} The Laplace list and the profiles show which parameters the data determine. They cost
+  \item \textbf{Look first.} The Laplace list and the profiles show which parameters can be estimated from the data. They cost
         seconds to minutes; a sampler that cannot converge costs hours.
-  \item \textbf{Fewer parameters.} Fix the parameters the data cannot determine at literature values, or
-        reparameterise (estimate a ratio the data do determine instead of its two parts).
-  \item \textbf{Priors.} An informative prior on a parameter the data do not determine closes the posterior along
+  \item \textbf{Fewer parameters.} Fix the parameters that cannot be estimated from the data at literature values,
+        or reparameterise (estimate a ratio that can be estimated instead of its two parts).
+  \item \textbf{Priors.} An informative prior on a parameter that cannot be estimated from the data closes the posterior along
         that direction; the posterior is then honestly the prior there, and the chains converge.
   \item \textbf{NUTS.} On a long curved region of good fits, NUTS moves much further per draw than a random walk.
 \end{itemize}

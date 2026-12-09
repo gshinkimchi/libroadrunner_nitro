@@ -531,7 +531,7 @@ experiments from it.
           y_i^* = a + b\,x_i + s\,\varepsilon_i .
         \]
         One such data set, at $x = 0, 1, \ldots, 10$, was
-        $0.77,\ 1.83,\ 2.29,\ 2.72,\ 3.88,\ 4.36,\ 5.95,\ 7.69,\ 7.28,\ 8.04,\ 9.67$
+        $0.77$, $1.83$, $2.29$, $2.72$, $3.88$, $4.36$, $5.95$, $7.69$, $7.28$, $8.04$, $9.67$
         (figure~\ref{fig:basicsbootstrap}, left, blue circles).
   \item Fit the model to this invented data set. This one gave a slope of 0.875.
   \item Repeat steps 1 to 3 many times, typically 1000, each time with new random errors. This gives 1000 slopes.
@@ -612,7 +612,7 @@ narrowest spread.}
 
 \paragraph{What each one reuses and assumes.}
 \begin{center}
-\begin{tabular}{lll}
+\begin{tabularx}{\textwidth}{lYY}
 \toprule
 Bootstrap & reused from the real data & assumed \\
 \midrule
@@ -620,7 +620,7 @@ parametric & the size of the noise & its shape (normal) \\
 residual & the residuals, so the noise's size and shape & errors interchangeable once standardized \\
 resampled & the measurements themselves & measurements independent; enough of them \\
 \bottomrule
-\end{tabular}
+\end{tabularx}
 \end{center}
 
 \paragraph{Which to use.} In a test with a two-parameter model, exponential decay $A_0 e^{-k t}$ measured at 20
