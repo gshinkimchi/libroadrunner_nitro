@@ -272,7 +272,7 @@ pub fn run(p: &Problem, n: usize, warmup: usize, chains: usize, seed: u64, threa
             if warm {
                 // dual averaging (Hoffman and Gelman, algorithm 5)
                 let (gamma, t0, kappa) = (0.05, 10.0, 0.75);
-                let mut restart = |ch: &mut NutsChain| -> (f64, f64, f64, usize) {
+                let restart = |ch: &mut NutsChain| -> (f64, f64, f64, usize) {
                     ch.step = initial_step(p, &sp, &ch.metric, &ch.y, &ch.g, ch.lp, &mut ch.rng);
                     ((10.0 * ch.step).ln(), 0.0, 0.0, 0)
                 };

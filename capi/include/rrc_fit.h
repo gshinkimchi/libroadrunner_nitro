@@ -10,7 +10,7 @@
  *
  * Conventions (as rrc_api.h):
  *  - Opaque handles (FitProblemHandle, FitOptionsHandle, FitResultHandle, FitProfileHandle, FitBootstrapHandle,
- *    FitPredictionHandle), each freed by its fitFree* function.
+ *    FitPredictionHandle, FitSampleOptionsHandle, FitSampleHandle), each freed by its fitFree* function.
  *  - Vectors, matrices, string arrays and text returned here are owned by the caller and freed with
  *    freeVector / freeMatrix / freeStringArray / freeText (rrc_utilities.h). Matrices are row-major.
  *  - Errors: functions return false, NULL or -1; the message is in getLastError() (rrc_api.h).
@@ -26,7 +26,8 @@
  * residuals, residual Jacobian and residual tables; local fits by trust-region reflective least squares,
  * Levenberg-Marquardt, L-BFGS-B or Nelder-Mead from Latin hypercube multistart, or a global method (particle swarm,
  * differential evolution, SHADE) followed by local polishing; Fisher-information intervals, profile likelihood,
- * the bootstrap, and prediction bands. What is not supported (delayed events, delays, algebraic rules) is refused
+ * the bootstrap, prediction bands, the Laplace approximation, and posterior sampling (adaptive Metropolis with
+ * parallel tempering, or NUTS). What is not supported (delayed events, delays, algebraic rules) is refused
  * with an error, never ignored.
  *
  * A problem is compiled on first use (any fitGet*, objective, run or interval call) and recompiled after it
@@ -361,6 +362,125 @@ C_DECL_SPEC RRDoubleMatrixPtr rrcCallConv fitGetPredictionBandsEnsemble(FitPredi
 
 /** Free a prediction. */
 C_DECL_SPEC bool rrcCallConv fitFreePrediction(FitPredictionHandle h);
+
+/** @} */
+
+/** \defgroup fit_sampling Laplace approximation and posterior sampling (MCMC)
+ *  The posterior, likelihood times priors, on the parameters' scales: as a Gaussian at the optimum, or sampled.
+ *  A parameter without a prior is uniform within its bounds on its scale.
+ *
+ *  The usual sequence: fit first (fitRun), then sample with the chains started at the fit's optima:
+ *  \code
+ *  FitResultHandle r = fitRun(p, NULL, NULL, NULL);
+ *  FitSampleOptionsHandle o = fitCreateSampleOptions();
+ *  fitSetSampleStartsFromFit(o, r);
+ *  FitSampleHandle s = fitSample(p, o, NULL, NULL);
+ *  RRDoubleMatrixPtr summary = fitGetSampleSummary(s);      // and fitGetSampleDiagnostics: trust it?
+ *  \endcode
+ *  The optimizer finds the region of good fits in seconds; a sampler started elsewhere can take days to find it.
+ *  @{ */
+
+typedef void* FitSampleOptionsHandle;  /*!< sampling options, freed by fitFreeSampleOptions */
+typedef void* FitSampleHandle;         /*!< a sampling run, freed by fitFreeSampleResult */
+
+/** Laplace approximation at theta (an optimum, n values): the posterior as a Gaussian with covariance the inverse
+ *  Hessian of the objective there (central differences of the exact gradient; priors included, so it works for
+ *  estimated noise). One row per free parameter: [theta, standard deviation, lower, upper, determined], on the
+ *  parameter scales; lower and upper are theta -/+ z sd at confidence level, clipped to the bounds. determined is 0
+ *  for a parameter the data barely determine (on a direction whose curvature is below 1e-8 of the largest, or with
+ *  a variance capped at the square of its bound range): its interval means nothing (check its profile).
+ *  positiveDefinite (may be NULL) receives 1 when every direction curves upward (a proper minimum). */
+C_DECL_SPEC RRDoubleMatrixPtr rrcCallConv fitLaplace(FitProblemHandle p, const double* theta, int n, double level,
+                                                     int* positiveDefinite);
+
+/** The Laplace covariance at theta: free parameters x free parameters, on the parameter scales. */
+C_DECL_SPEC RRDoubleMatrixPtr rrcCallConv fitLaplaceCovariance(FitProblemHandle p, const double* theta, int n);
+
+/** Sampling options with defaults: method "metropolis", n 10 000 (NUTS 1000), 4 chains, 6 temperatures,
+ *  max_temperature 1000, burn-in by Geweke's test, thin 1, seed 0, threads 0 (all cores), level 0.95, equal-tailed
+ *  intervals, NUTS warmup 1000, max_depth 10, target_accept 0.8, Laplace-shaped start on, no starting points (fit
+ *  first). */
+C_DECL_SPEC FitSampleOptionsHandle rrcCallConv fitCreateSampleOptions(void);
+
+/** Set a sampling option by name:
+ *  - "n": iterations per chain (NUTS: recorded draws after the warm-up);
+ *  - "chains": independent chains (at least 2 for R-hat);
+ *  - "temperatures": Metropolis, chains per parallel-tempering ladder (1: no tempering); "max_temperature": the
+ *    hottest (> 1);
+ *  - "burn_in": iterations dropped from the start of each chain (-1: found by Geweke's test, the default);
+ *  - "thin": keep every thin-th iteration; "seed"; "threads" (0: all cores);
+ *  - "level": credible level; "hpd": 1 for highest-density intervals instead of equal-tailed;
+ *  - "warmup", "max_depth", "target_accept": NUTS's tuning iterations (not recorded), at most 2^max_depth steps
+ *    per draw, and the acceptance its step size is tuned toward (raise to 0.95 when there are divergences);
+ *  - "laplace": 1 (default) computes the Laplace approximation at the first starting point and uses its
+ *    covariance as the first proposal shape (Metropolis) or the starting metric (NUTS); 0 learns them from scratch. */
+C_DECL_SPEC bool rrcCallConv fitSetSampleOption(FitSampleOptionsHandle o, const char* name, double value);
+
+/** The sampler: "metropolis" (or NULL; adaptive Metropolis inside parallel tempering, which can move between
+ *  separate regions of good fits) or "nuts" (the No-U-Turn sampler on the exact gradients: far fewer, far less
+ *  correlated draws on long, curved or correlated posteriors; no tempering). */
+C_DECL_SPEC bool rrcCallConv fitSetSampleMethod(FitSampleOptionsHandle o, const char* method);
+
+/** Starting points: nStarts rows of n values (row-major, the problem's free parameters on their scales), cycled
+ *  over the chains. nStarts = 0 clears them. */
+C_DECL_SPEC bool rrcCallConv fitSetSampleStarts(FitSampleOptionsHandle o, const double* thetas, int nStarts, int n);
+
+/** Starting points from a fit: its distinct optima within 10 log-likelihood units of the best, best first (as
+ *  Python's Problem.sample), so separate regions of good fits each get chains from the first step. */
+C_DECL_SPEC bool rrcCallConv fitSetSampleStartsFromFit(FitSampleOptionsHandle o, FitResultHandle r);
+
+/** Free sampling options. */
+C_DECL_SPEC bool rrcCallConv fitFreeSampleOptions(FitSampleOptionsHandle o);
+
+/** Sample the posterior of p (options NULL: defaults). Without starting points it first runs a multistart fit
+ *  (fitRun's defaults, the options' seed and threads) and starts at its optima. The callback, if given, is called
+ *  about 100 times with (iterations done, iterations in this call (NUTS: warm-up included), mean acceptance,
+ *  user); nonzero stops the run
+ *  and keeps the draws so far. The same seed gives the same samples whatever the number of threads. NULL on
+ *  error. Each Metropolis iteration costs at most chains x temperatures objective evaluations; each NUTS draw up
+ *  to 2^max_depth gradients per chain. */
+C_DECL_SPEC FitSampleHandle rrcCallConv fitSample(FitProblemHandle p, FitSampleOptionsHandle o, FitProgressCallback callback,
+                                                  void* user);
+
+/** n more iterations of every chain of run h, from where it stopped, on the same problem p: a new run over all
+ *  iterations so far, identical to one run of the combined length (h stays valid). */
+C_DECL_SPEC FitSampleHandle rrcCallConv fitContinueSample(FitProblemHandle p, FitSampleHandle h, int n,
+                                                          FitProgressCallback callback, void* user);
+
+/** The run's size: chains, recorded iterations per chain, burn-in dropped from each, burnInFailed 1 when Geweke's
+ *  test found no point where the chains had settled (half of each chain was dropped: run longer), cancelled 1
+ *  when the callback stopped it, and the objective (or gradient) evaluations. Any pointer may be NULL. */
+C_DECL_SPEC bool rrcCallConv fitGetSampleInfo(FitSampleHandle h, int* chains, int* draws, int* burnIn, int* burnInFailed,
+                                              int* cancelled, double* evaluations);
+
+/** The draws after burn-in of all chains, chain after chain: rows x free parameters, on the parameter scales. */
+C_DECL_SPEC RRDoubleMatrixPtr rrcCallConv fitGetSamples(FitSampleHandle h);
+
+/** Chain c (0-based), every recorded iteration including the burn-in (for trace plots): one row per iteration,
+ *  [log posterior, theta...]. */
+C_DECL_SPEC RRDoubleMatrixPtr rrcCallConv fitGetSampleChain(FitSampleHandle h, int c);
+
+/** One row per free parameter: [mean, median, standard deviation, lower, upper], the credible interval at the
+ *  options' level, on the parameter scales. */
+C_DECL_SPEC RRDoubleMatrixPtr rrcCallConv fitGetSampleSummary(FitSampleHandle h);
+
+/** One row per free parameter: [R-hat, bulk ESS, tail ESS, flagged, determined]. R-hat (rank-normalised split,
+ *  Vehtari et al. 2021) near 1 when the chains agree; ESS the effective number of independent draws for the
+ *  centre and for the 5% and 95% quantiles. flagged 1: R-hat above 1.01 or an ESS below 100 per chain, so the
+ *  summary of that parameter is not yet to be trusted (continue the run, or check its profile). determined: as
+ *  fitLaplace's, from the Laplace approximation at the first starting point (1 when it was not computed). */
+C_DECL_SPEC RRDoubleMatrixPtr rrcCallConv fitGetSampleDiagnostics(FitSampleHandle h);
+
+/** One row per chain: [acceptance, divergences, step size, mean tree depth]; the last three NUTS only (NaN for
+ *  Metropolis). Divergences mean regions too curved for the step size: raise target_accept. */
+C_DECL_SPEC RRDoubleMatrixPtr rrcCallConv fitGetSampleChainStats(FitSampleHandle h);
+
+/** Metropolis with tempering: one row per chain, the swap acceptance rate of each adjacent pair of temperatures
+ *  (coldest first); no columns for NUTS or one temperature. */
+C_DECL_SPEC RRDoubleMatrixPtr rrcCallConv fitGetSampleSwapRates(FitSampleHandle h);
+
+/** Free a sampling run. */
+C_DECL_SPEC bool rrcCallConv fitFreeSampleResult(FitSampleHandle h);
 
 /** @} */
 

@@ -503,6 +503,34 @@ whatever the number of threads.
 the draws so far are kept (\code{s.cancelled} is true). \code{s.to\_json(path)} saves a result and
 \code{fit.SampleResult.from\_json(path)} reads it back (without the state needed to continue it).
 
+\section{From C}
+\label{sec:samplec}
+
+The C library (chapter~\ref{ch:capi}) has the same functions in \code{rrc\_fit.h}, in the same order: fit, then
+sample from the fit's optima.
+
+\begin{lstlisting}[language=C]
+FitResultHandle r = fitRun(p, NULL, NULL, NULL);          /* 1. the fit */
+RRVectorPtr x = fitGetBest(r, NULL);
+RRDoubleMatrixPtr lap = fitLaplace(p, x->Data, x->Count, 0.95, NULL);   /* 2. Laplace */
+
+FitSampleOptionsHandle o = fitCreateSampleOptions();
+fitSetSampleStartsFromFit(o, r);                          /* the chains start at the optima */
+fitSetSampleMethod(o, "nuts");                            /* or "metropolis", the default */
+FitSampleHandle s = fitSample(p, o, NULL, NULL);          /* 3. sample */
+RRDoubleMatrixPtr summary = fitGetSampleSummary(s);       /* mean, median, sd, lower, upper */
+RRDoubleMatrixPtr diag = fitGetSampleDiagnostics(s);      /* R-hat, ESS bulk and tail, flagged, determined */
+\end{lstlisting}
+
+\code{fitLaplace} gives one row per parameter, [value, standard deviation, lower, upper, determined], and
+\code{fitLaplaceCovariance} its covariance. Without starting points \code{fitSample} runs a multistart fit itself.
+Options are set by name with \code{fitSetSampleOption}: \code{"n"}, \code{"chains"}, \code{"temperatures"},
+\code{"burn\_in"}, \code{"seed"}, \code{"level"}, \code{"warmup"}, \code{"target\_accept"} and others, as in the
+table below. \code{fitGetSamples} returns the pooled draws, \code{fitGetSampleChain} one chain with its log posterior
+(for trace plots), \code{fitGetSampleChainStats} the acceptance and, for NUTS, divergences and tree depth;
+\code{fitContinueSample} runs more iterations from where a run stopped. The complete program, which checks that both
+samplers converge, is \code{capi/examples/sample.c}.
+
 \section{Options}
 \label{sec:sampleoptions}
 
