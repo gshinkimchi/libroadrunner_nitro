@@ -454,7 +454,7 @@ days, and no sampler fixes it; \citet{ballnus2017} found the same across sampler
 \paragraph{An example.} The \citet{fujita2010} problem of the PEtab Benchmark Collection, a model of Akt signalling,
 has 19 estimated parameters. The best of 50 starts has objective $-14.49$; every profile stays open on at least one
 side. The Laplace approximation at the optimum lists 11 of the 19 as poorly determined, and \code{sample} warns
-about them before it starts. On 10 cores:
+about them before it starts. On 10 cores (the last run on a second computer, 12 cores):
 
 \begin{center}
 \begin{tabularx}{\textwidth}{lrrY}
@@ -465,13 +465,17 @@ Metropolis, 200\,000 iterations & 30 min & 3.7 million & not converged: R-hat 1.
   flagged, Geweke burn-in failed \\
 NUTS, 200 warm-up + 200 draws & 109 min & 0.77 million gradients & not converged: R-hat 1.00--2.20, 18 of 19
   flagged; tree depth at its limit of 10, 33 divergences \\
+NUTS, 1000 warm-up + 2000 draws, \code{target\_accept=0.95} & 18.8 h & 8.1 million gradients & not converged:
+  R-hat 1.004--1.375 (13 of 19 below 1.03), 16 of 19 flagged; tree depth at its limit throughout, no divergences \\
 \bottomrule
 \end{tabularx}
 \end{center}
 
-NUTS does better per draw (one parameter, \code{reaction\_8\_k1}, converges with an ESS of 701, and several reach
-R-hat near 1.05), but its trajectories reach the limit of 1024 steps, nearly a thousand gradient evaluations per
-draw: the region of good fits is long and curved in many directions at once. The sampler is working as it should;
+NUTS does far better per draw: after 18.8 hours most parameters are close (R-hat below 1.03 for 13 of the 19, and
+three converged), and the raised \code{target\_accept} removed the divergences. But two parameters,
+\code{reaction\_6\_k1} and \code{reaction\_5\_k2}, are still far from it, and every trajectory reaches the limit of
+1024 steps, about a thousand gradient evaluations per draw: the region of good fits is long and curved in many
+directions at once. The sampler is working as it should;
 the problem is that the data do not determine most of the parameters, so the posterior is that long, curved
 region, out to the bounds. A run long enough to sample it is measured in many hours to days.
 

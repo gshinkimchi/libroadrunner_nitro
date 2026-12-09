@@ -1,0 +1,32 @@
+Fujita_SciSignal2010: optimum -10.789864 (175 s)
+warning: sample: init_AKT, init_S6, reaction_1_k1, reaction_1_k2, reaction_2_k1, reaction_4_k1, reaction_5_k1, reaction_5_k2, scaling_pAkt_tot, scaling_pEGFR_tot, scaling_pS6_tot are poorly determined by the data (flat directions of the objective at the optimum): their posterior follows the parameter bounds and the priors, and the chains may need very long to converge. Check the profiles; informative priors or fewer parameters help.
+250 draws, 28465 s: R-hat max 1.176, ESS bulk min 16, flagged 19/19, divergences 0, tree depth 10.0
+500 draws, 34091 s: R-hat max 1.092, ESS bulk min 29, flagged 19/19, divergences 0, tree depth 10.0
+750 draws, 39585 s: R-hat max 1.281, ESS bulk min 12, flagged 18/19, divergences 0, tree depth 10.0
+1000 draws, 45120 s: R-hat max 1.317, ESS bulk min 10, flagged 17/19, divergences 0, tree depth 10.0
+1250 draws, 50811 s: R-hat max 1.357, ESS bulk min 9, flagged 18/19, divergences 0, tree depth 10.0
+1500 draws, 56417 s: R-hat max 1.417, ESS bulk min 9, flagged 17/19, divergences 0, tree depth 10.0
+1750 draws, 62023 s: R-hat max 1.412, ESS bulk min 8, flagged 15/19, divergences 0, tree depth 10.0
+2000 draws, 67804 s: R-hat max 1.375, ESS bulk min 9, flagged 16/19, divergences 0, tree depth 10.0
+<fit.SampleResult: 4 chains x 2000 draws after burn-in 0, 95% equal-tailed credible intervals, 8143840 evaluations>
+  EGFR_turnover      median 0.00142991  [0.00112682, 0.00177609]  R-hat 1.016  ESS 280  (not converged: run longer)
+  init_AKT           median 0.00199135  [1.17206e-06, 422.177]  R-hat 1.090  ESS 39  (not converged: run longer)
+  init_EGFR          median 1.76292e+07  [4.13075e+06, 4.48561e+07]  R-hat 1.013  ESS 250  (not converged: run longer)
+  init_S6            median 92.5267  [0.000340265, 44223.5]  R-hat 1.030  ESS 216  (not converged: run longer)
+  reaction_1_k1      median 0.00479525  [0.00329329, 0.00719312]  R-hat 1.011  ESS 297  (not converged: run longer)
+  reaction_1_k2      median 0.00976752  [2.95691e-06, 0.0300804]  R-hat 1.014  ESS 241  (not converged: run longer)
+  reaction_2_k1      median 2.02302e-08  [1.04002e-08, 9.1401e-08]  R-hat 1.022  ESS 120  (not converged: run longer)
+  reaction_2_k2      median 4.92816e-06  [1.2305e-08, 0.00531946]  R-hat 1.004  ESS 889
+  reaction_3_k1      median 0.0526556  [0.0242394, 0.112142]  R-hat 1.007  ESS 307  (not converged: run longer)
+  reaction_4_k1      median 0.0403972  [0.0253775, 0.0681905]  R-hat 1.006  ESS 415
+  reaction_5_k1      median 6.82302e-06  [1.37851e-08, 1.77909]  R-hat 1.030  ESS 213  (not converged: run longer)
+  reaction_5_k2      median 7.02778e-05  [1.43544e-08, 0.000502548]  R-hat 1.196  ESS 15  (not converged: run longer)
+  reaction_6_k1      median 0.000341764  [1.99682e-07, 0.000507736]  R-hat 1.375  ESS 9  (not converged: run longer)
+  reaction_7_k1      median 0.0175531  [0.0114248, 0.0384962]  R-hat 1.007  ESS 360  (not converged: run longer)
+  reaction_8_k1      median 0.000923851  [0.000788363, 0.00107955]  R-hat 1.004  ESS 2045
+  reaction_9_k1      median 0.023743  [0.0183832, 0.0380931]  R-hat 1.007  ESS 316  (not converged: run longer)
+  scaling_pAkt_tot   median 748.592  [0.00394507, 1.25286e+06]  R-hat 1.091  ESS 38  (not converged: run longer)
+  scaling_pEGFR_tot  median 1.54995e-07  [7.13996e-08, 7.0421e-07]  R-hat 1.014  ESS 168  (not converged: run longer)
+  scaling_pS6_tot    median 153780  [0.513956, 6.98355e+07]  R-hat 1.049  ESS 91  (not converged: run longer)
+  sampler nuts; acceptance 0.96, 0.97, 0.95, 0.96
+  divergences 0; mean tree depth 10.0, 10.0, 10.0, 10.0
