@@ -360,6 +360,7 @@ pub fn sample(p: &Problem, o: &SampleOptions, resume: Option<SampleState>, progr
     let mut cancelled = false;
     in_pool(o.threads, || {
         let every = (o.n / 100).max(1);
+        let mut last_call = std::time::Instant::now();
         for it in 0..o.n {
             let evals: usize = st.chains.par_iter_mut().zip(st.betas.par_iter()).map(|(ens, b)| {
                 ens.par_iter_mut().zip(b.par_iter()).map(|(ch, &beta)| ch.step(p, &lb, &ub, beta) as usize).sum::<usize>()
@@ -399,7 +400,9 @@ pub fn sample(p: &Problem, o: &SampleOptions, resume: Option<SampleState>, progr
                 }
             }
             if let Some(f) = progress {
-                if (it + 1) % every == 0 || it + 1 == o.n {
+                // about 100 calls, and also whenever 2 s have passed (an iteration of a large problem can be slow)
+                if (it + 1) % every == 0 || it + 1 == o.n || last_call.elapsed().as_secs_f64() >= 2.0 {
+                    last_call = std::time::Instant::now();
                     let acc = st.chains.iter().map(|e| e[0].accepted as f64 / e[0].proposed.max(1) as f64).sum::<f64>() / nc as f64;
                     if f(it + 1, o.n, acc) { cancelled = it + 1 < o.n; break; }
                 }
@@ -426,8 +429,14 @@ fn sample_nuts(p: &Problem, o: &SampleOptions, resume: Option<SampleState>, prog
     if o.cov.as_ref().is_some_and(|c| c.len() != d * d) { return Err(format!("the covariance must be {d} x {d}")); }
     let warm = nst.is_none();
     let total = o.n + if warm { o.warmup } else { 0 };
+    // about 100 calls, and also whenever 2 s have passed since the last one: a NUTS iteration of a large problem can
+    // take minutes, and a caller's time limit must be able to stop it
+    let last = std::sync::Mutex::new(std::time::Instant::now());
     let cancel = |done: usize, acc: f64| -> bool {
-        match progress { Some(f) if done % (total / 100).max(1) == 0 || done == total => f(done, total, acc), _ => false }
+        let Some(f) = progress else { return false };
+        let due = done % (total / 100).max(1) == 0 || done == total;
+        let mut l = last.lock().unwrap();
+        if due || l.elapsed().as_secs_f64() >= 2.0 { *l = std::time::Instant::now(); drop(l); f(done, total, acc) } else { false }
     };
     let chains = if warm { o.chains } else { st.draws.len() };
     let leap0: usize = nst.as_ref().map_or(0, |s| s.chains.iter().map(|c| c.leapfrogs).sum());
@@ -792,6 +801,27 @@ mod tests {
         let a = sample(&p, &SampleOptions { n: 100, ..o.clone() }, None, None).unwrap();
         let b = sample(&p, &SampleOptions { n: 100, ..o.clone() }, Some(a.state), None).unwrap();
         assert_eq!(b.state.draws, one.state.draws);
+    }
+
+    /// A stop from the callback halts every NUTS chain, not only the one that asks it (each chain stops at its next
+    /// iteration), in the draws and in the warm-up.
+    #[test]
+    fn nuts_cancel_stops_every_chain() {
+        let (p, _, _) = linear_gaussian();
+        let o = SampleOptions { sampler: Sampler::Nuts, n: 200_000, warmup: 100, chains: 4, seed: 8, threads: 4,
+                                start: vec![vec![0.0, 0.0]], ..Default::default() };
+        let stop_at = |k: usize| move |done: usize, _: usize, _: f64| done >= k;
+        let f = stop_at(150);
+        let s = sample(&p, &o, None, Some(&f)).unwrap();
+        assert!(s.cancelled);
+        let ns = s.state.nuts.as_ref().unwrap();
+        // without the shared stop, chains 1-3 ran all 200 000 draws
+        assert!(ns.chains.iter().all(|c| c.iterations < 5_000), "{:?}", ns.chains.iter().map(|c| c.iterations).collect::<Vec<_>>());
+        let n = s.state.draws[0].len() / 2;
+        assert!(n >= 1 && s.state.draws.iter().all(|d| d.len() == 2 * n));
+        // stopped during the warm-up: an error (no draws), and quickly
+        let f = stop_at(20);
+        assert!(sample(&p, &SampleOptions { warmup: 1_000_000, ..o.clone() }, None, Some(&f)).is_err());
     }
 
     /// y = a^2 t: a and -a fit equally well. Parallel tempering, started at +a, visits both modes about equally;

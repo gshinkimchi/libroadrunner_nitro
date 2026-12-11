@@ -2,7 +2,7 @@
 Benchmark Collection, and where it can run.
 
 Per problem: the cost of one objective evaluation and of one evaluation with gradient (at the nominal parameters);
-a multistart fit (the chains start at its optima); then two short sampling runs from the fit, adaptive Metropolis
+a multistart fit (the chains start at its optima; stopped after a wall-time budget, keeping its best point); then two short sampling runs from the fit, adaptive Metropolis
 with parallel tempering and NUTS, each stopped after a wall-time budget. From each run: the wall time per iteration
 and the effective sample size per draw of the worst parameter, hence a projection of the wall time a converged sample
 needs (an ESS of TARGET_ESS for every parameter, 100 per chain by default, after burn-in or warm-up). A short run
@@ -13,7 +13,7 @@ Where it runs, from the better sampler's projection: 'desktop' (at most an hour)
 'out of reach'.
 
     python benchmarks/sample_timing.py PROBLEMS_DIR --out results.json [--only NAME ...] [--skip NAME ...]
-        [--threads 12] [--budget 1800] [--timeout 21600] [--starts 20]
+        [--threads 12] [--budget 1800] [--timeout 21600] [--starts 20] [--fit-budget 3600]
 
 Each problem runs in a subprocess with a timeout (seconds); the JSON is written after every problem, and a rerun
 with the same --out skips problems already there.
@@ -48,21 +48,36 @@ def timed(f, reps):
     return statistics.median(ts)
 
 
-def budget_callback(budget):
-    t0 = time.time()
-    return lambda done, total, acc: time.time() - t0 > budget
+class Budget:
+    """A progress callback that stops a run after `budget` wall seconds and remembers how far it got."""
+
+    def __init__(self, budget):
+        self.t0, self.budget, self.done = time.time(), budget, 0
+
+    def __call__(self, done, total, acc=None):
+        self.done = done
+        return time.time() - self.t0 > self.budget
 
 
 def short_run(p, start, method, threads, budget):
     """A short sampling run from the fit; its measured cost and mixing, and the projection of a converged run."""
     t0 = time.time()
-    kw = dict(chains=CHAINS, start=start, seed=1, threads=threads, callback=budget_callback(budget))
-    with warnings.catch_warnings():
-        warnings.simplefilter('ignore')
-        if method == 'metropolis':
-            s = p.sample(n=MH_N, temperatures=TEMPERATURES, **kw)
-        else:
-            s = p.sample(n=NUTS_N, method='nuts', warmup=NUTS_WARMUP, **kw)
+    cb = Budget(budget)
+    kw = dict(chains=CHAINS, start=start, seed=1, threads=threads, callback=cb)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            if method == 'metropolis':
+                s = p.sample(n=MH_N, temperatures=TEMPERATURES, **kw)
+            else:
+                s = p.sample(n=NUTS_N, method='nuts', warmup=NUTS_WARMUP, **kw)
+    except (ValueError, RuntimeError) as e:
+        if 'warm-up' not in str(e):
+            raise
+        # NUTS stopped by the budget before its warm-up ended: only the cost per iteration is known
+        wall = time.time() - t0
+        return dict(method=method, wall_s=wall, cancelled=True, note='warm-up not finished within the budget',
+                    warmup_done=cb.done, s_per_iteration=wall / max(cb.done, 1), lower_bound=True)
     wall = time.time() - t0
     out = dict(method=method, wall_s=wall, cancelled=s.cancelled, evaluations=s.evaluations)
     # iterations run per chain: recorded ones (Metropolis: all, burn-in included; NUTS: draws after warm-up) plus,
@@ -99,7 +114,7 @@ def where(seconds):
     return 'desktop' if seconds <= DESKTOP_S else 'Theo' if seconds <= THEO_S else 'out of reach'
 
 
-def one(path, name, threads, budget, starts):
+def one(path, name, threads, budget, starts, fit_budget):
     from roadrunner_nitro import fit
     row = dict(problem=name)
     t = time.time()
@@ -114,8 +129,11 @@ def one(path, name, threads, budget, starts):
     row['t_objective_s'] = timed(lambda: p.objective(x0), 5)
     row['t_gradient_s'] = timed(lambda: p.gradient(x0), 3)
     t = time.time()
-    f = p.fit(n_starts=starts, seed=1, threads=threads, x0=x0)
-    row.update(fit_s=time.time() - t, best=float(f.value[0]), n_at_best=int(f.n_at_best()))
+    fb = Budget(fit_budget)
+    f = p.fit(n_starts=starts, seed=1, threads=threads, x0=x0, callback=lambda *a: fb(0, 0),
+              on_eval=lambda *a: fb(0, 0))
+    row.update(fit_s=time.time() - t, best=float(f.value[0]), n_at_best=int(f.n_at_best()),
+               fit_stopped=bool(time.time() - t > fit_budget))
     runs = {}
     for method in ('metropolis', 'nuts'):
         try:
@@ -142,10 +160,11 @@ def main():
     ap.add_argument('--budget', type=float, default=1800.0, help='wall seconds per short sampling run')
     ap.add_argument('--timeout', type=float, default=21600.0, help='wall seconds per problem')
     ap.add_argument('--starts', type=int, default=20)
+    ap.add_argument('--fit-budget', type=float, default=3600.0, help='wall seconds for the fit (it keeps its best point)')
     ap.add_argument('--one', help=argparse.SUPPRESS)
     a = ap.parse_args()
     if a.one:  # the subprocess for one problem: print its row as JSON
-        print('ROW ' + json.dumps(one(a.problems, a.one, a.threads, a.budget, a.starts)), flush=True)
+        print('ROW ' + json.dumps(one(a.problems, a.one, a.threads, a.budget, a.starts, a.fit_budget)), flush=True)
         return
     names = a.only or sorted(d for d in os.listdir(a.problems) if os.path.isfile(os.path.join(a.problems, d, 'v1', 'problem.yaml')))
     names = [n for n in names if n not in a.skip]
@@ -160,7 +179,7 @@ def main():
         print(f'{n} ...', flush=True)
         try:
             cp = subprocess.run([sys.executable, __file__, a.problems, '--out', a.out, '--one', n, '--threads', str(a.threads),
-                                 '--budget', str(a.budget), '--starts', str(a.starts)],
+                                 '--budget', str(a.budget), '--starts', str(a.starts), '--fit-budget', str(a.fit_budget)],
                                 capture_output=True, text=True, timeout=a.timeout)
             line = [ln for ln in cp.stdout.splitlines() if ln.startswith('ROW ')]
             row = json.loads(line[-1][4:]) if line else dict(problem=n, error=(cp.stderr or 'no output')[-300:])

@@ -266,6 +266,9 @@ pub fn run(p: &Problem, n: usize, warmup: usize, chains: usize, seed: u64, threa
     };
     let warm = !st.warmed;
     let (init, ends) = windows(warmup);
+    // chain 0 asks the callback; a stop it returns halts every chain at its next iteration (each chain checks)
+    let halt = std::sync::atomic::AtomicBool::new(false);
+    let halted = || halt.load(std::sync::atomic::Ordering::Relaxed);
     let res: Vec<Result<(Vec<f64>, Vec<f64>, bool), String>> = in_pool(threads, || {
         st.chains.par_iter_mut().enumerate().map(|(ci, ch)| {
             let mut stopped = false;
@@ -280,6 +283,7 @@ pub fn run(p: &Problem, n: usize, warmup: usize, chains: usize, seed: u64, threa
                 let mut window: Vec<Vec<f64>> = vec![];
                 let mut wi = 0;
                 for it in 0..warmup {
+                    if halted() { stopped = true; break; }
                     let (q, a, _, _, _) = transition(p, &sp, &ch.metric, ch.step, max_depth, &ch.y, &ch.g, ch.lp, &mut ch.rng);
                     (ch.y, ch.g, ch.lp) = (q.y, q.g, q.lp);
                     t += 1;
@@ -298,13 +302,14 @@ pub fn run(p: &Problem, n: usize, warmup: usize, chains: usize, seed: u64, threa
                             (mu, hbar, log_eps_bar, t) = restart(ch);
                         }
                     }
-                    if ci == 0 && cancel(it + 1, 0.0) { stopped = true; break; }
+                    if ci == 0 && cancel(it + 1, 0.0) { halt.store(true, std::sync::atomic::Ordering::Relaxed); stopped = true; break; }
                 }
                 ch.step = log_eps_bar.exp();
                 if stopped { return Ok((vec![], vec![], true)); }
             }
             let (mut draws, mut lps) = (Vec::with_capacity(n * d), Vec::with_capacity(n));
             for it in 0..n {
+                if halted() { stopped = true; break; }
                 let (q, a, depth, nl, div) = transition(p, &sp, &ch.metric, ch.step, max_depth, &ch.y, &ch.g, ch.lp, &mut ch.rng);
                 (ch.y, ch.g, ch.lp) = (q.y, q.g, q.lp);
                 ch.iterations += 1;
@@ -315,7 +320,11 @@ pub fn run(p: &Problem, n: usize, warmup: usize, chains: usize, seed: u64, threa
                 let x = sp.to_x(&ch.y);
                 lps.push(ch.lp);
                 draws.extend(x);
-                if ci == 0 && cancel(warmup * warm as usize + it + 1, ch.accept_sum / ch.iterations as f64) { stopped = true; break; }
+                if ci == 0 && cancel(warmup * warm as usize + it + 1, ch.accept_sum / ch.iterations as f64) {
+                    halt.store(true, std::sync::atomic::Ordering::Relaxed);
+                    stopped = true;
+                    break;
+                }
             }
             Ok((draws, lps, stopped))
         }).collect()
