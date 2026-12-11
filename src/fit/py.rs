@@ -375,7 +375,7 @@ impl PyFitProblem {
 
     /// Posterior samples (fit::sample): a dict of the draws, their summary and diagnostics, and a SampleState that
     /// continues the run (pass it back as `state` for more iterations). starts: points on the parameter scales,
-    /// cycled over the chains (empty: the nominal values); burn_in -1: Geweke's test.
+    /// cycled over the chains (empty: the nominal values); burn_in -1: found (Geweke's test, and every chain in the bulk).
     #[pyo3(signature = (n, chains=4, temperatures=6, max_temperature=1e3, adapt_ladder=true, burn_in=-1, thin=1, seed=0,
                         threads=0, starts=vec![], level=0.95, hpd=false, callback=None, state=None, cov=None, sampler="metropolis",
                         warmup=1000, max_depth=10, target_accept=0.8))]

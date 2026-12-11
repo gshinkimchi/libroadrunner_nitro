@@ -440,8 +440,10 @@ class Problem:
         chains begin: None (default) fits first (a multistart fit with this seed) and starts them at its best
         distinct optima; a FitResult does the same with that fit; one point or a list of points (on the parameters'
         scales). temperatures: chains per ensemble in the parallel-tempering ladder that lets the sampler cross
-        between separate modes (1: plain adaptive Metropolis). burn_in: 'auto' (Geweke's test) or a number of
-        iterations to drop. level, hpd: the credible level, and highest-density intervals instead of equal-tailed
+        between separate modes (1: plain adaptive Metropolis). burn_in: 'auto' (the later of Geweke's test and the
+        iteration by which every chain's log posterior has reached the median of the chains' second halves, so that a
+        chain started at a poorer optimum is held back until it has joined the others) or a number of iterations to
+        drop. level, hpd: the credible level, and highest-density intervals instead of equal-tailed
         ones. callback(done, total, acceptance) is called about 100 times; returning True stops the run early (the
         samples so far are kept). Chains run in parallel; the same seed gives the same samples whatever the number of
         threads. Continue a run with SampleResult.continue_(n).
@@ -807,8 +809,8 @@ class SampleResult:
     sample sizes of the centre and of the tails); flagged lists the parameters whose R-hat exceeds 1.01 or whose
     effective sample sizes are below 100 per chain: their summaries should not be trusted yet (run longer with
     continue_, or check identifiability with a profile). acceptance: per chain; burn_in: iterations dropped from the
-    start of each chain (burn_in_failed: Geweke's test found no point where the chains had settled, and half of
-    each chain was dropped); evaluations: objective evaluations of the whole run.
+    start of each chain (burn_in_failed: Geweke's test found no point where the chains had settled, or a chain
+    reached the bulk of the posterior only in the last quarter of the run, and half of each chain was dropped); evaluations: objective evaluations of the whole run.
     """
 
     def __init__(self, d, problem, state, opts):

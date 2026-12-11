@@ -18,7 +18,8 @@
 //! The chains of an iteration move in parallel; each has its own random stream (and each ensemble one for its
 //! swaps), so a seed gives the same samples, to the last bit, whatever the number of threads.
 //!
-//! Output. The b = 1 chain of each ensemble is recorded. Burn-in is found by Geweke's test (as pyPESTO) or given.
+//! Output. The b = 1 chain of each ensemble is recorded. Burn-in is given, or found: the later of Geweke's test (as
+//! pyPESTO) and the iteration by which every chain has reached the bulk of the posterior (`first_hit_burn_in`).
 //! Diagnostics: rank-normalised split R-hat and bulk and tail effective sample sizes (Vehtari et al. 2021).
 //! Intervals: equal-tailed, or highest-density, of the pooled draws after burn-in. The run's state is returned and
 //! can be continued for more iterations.
@@ -69,7 +70,7 @@ pub struct SampleOptions {
     pub max_temperature: f64,
     /// adapt the ladder's spacing toward equal swap rates
     pub adapt_ladder: bool,
-    /// iterations dropped at the start; None: found by Geweke's test
+    /// iterations dropped at the start; None: found (Geweke's test, and every chain in the bulk of the posterior)
     pub burn_in: Option<usize>,
     /// keep every thin-th iteration (1: all)
     pub thin: usize,
@@ -163,7 +164,8 @@ pub struct Samples {
     pub ids: Vec<String>,
     /// burn-in removed from each chain (recorded iterations)
     pub burn_in: usize,
-    /// Geweke's test found no burn-in point (burn_in was set to half the chain)
+    /// no burn-in point found (Geweke's test failed, or a chain reached the bulk only in the last quarter): burn_in
+    /// was set to half the chain
     pub burn_in_failed: bool,
     pub summary: Vec<ParamSummary>,
     /// per ensemble: acceptance rate of the b = 1 chain
@@ -455,8 +457,18 @@ fn summarise(p: &Problem, st: SampleState, o: &SampleOptions, cancelled: bool, a
         Some(b) if b / o.thin.max(1) + 4 <= n => (b / o.thin.max(1), false),
         Some(_) => return Err(format!("burn_in leaves fewer than 4 recorded iterations of {n}")),
         None => {
+            // the later of Geweke's point and the point where every chain has reached the bulk of the posterior: a
+            // chain started at a poorer optimum can spend thousands of iterations leaving it, and inside Geweke's
+            // first window that transient inflates the window's variance as much as its mean, so the test misses it
             let b = (0..nc).map(|c| geweke_burn_in(&st.draws[c], d)).collect::<Vec<_>>();
-            if b.iter().any(|v| v.is_none()) { (n / 2, true) } else { (b.iter().map(|v| v.unwrap()).max().unwrap().min(n - 4), false) }
+            let hit = first_hit_burn_in(&st.logpost);
+            match hit {
+                Some(h) if b.iter().all(|v| v.is_some()) => {
+                    let g = b.iter().map(|v| v.unwrap()).max().unwrap();
+                    if g.max(h) > n - n / 4 { (n / 2, true) } else { (g.max(h), false) }
+                }
+                _ => (n / 2, true),
+            }
         }
     };
     let ids = p.free_ids();
@@ -513,6 +525,19 @@ fn geweke_burn_in(draws: &[f64], d: usize) -> Option<usize> {
         if ok { return Some(start); }
     }
     None
+}
+
+/// The first recorded iteration by which every chain has reached the bulk of the posterior: for each chain, the first
+/// iteration whose log posterior is at least the median log posterior of the second halves of all chains; the
+/// largest over the chains. A chain started at the best fit reaches it at once. None: a chain never reaches it.
+fn first_hit_burn_in(logpost: &[Vec<f64>]) -> Option<usize> {
+    let n = logpost.iter().map(|c| c.len()).min()?;
+    if n < 4 { return Some(0); }
+    let mut late: Vec<f64> = logpost.iter().flat_map(|c| c[n / 2..n].iter().copied()).filter(|v| v.is_finite()).collect();
+    if late.is_empty() { return None; }
+    late.sort_by(f64::total_cmp);
+    let med = quantile(&late, 0.5);
+    logpost.iter().map(|c| c[..n].iter().position(|&v| v >= med)).try_fold(0usize, |m, h| h.map(|h| m.max(h)))
 }
 
 /// Mean of x and the variance of that mean, from the integrated autocorrelation (Geyer's initial positive sequence).
@@ -620,6 +645,24 @@ mod tests {
         }).unwrap()
     }
     fn normal_prior(m: f64, s: f64) -> Option<Prior> { Some(Prior { kind: PriorKind::Normal, a: m, b: s, ln_z: 0.0 }) }
+
+    /// The first-hitting burn-in: a chain that starts at a poorer point (log posterior well below the bulk) is held
+    /// back until it reaches the median of the chains' second halves; chains started in the bulk need none; a chain
+    /// that never gets there gives None.
+    #[test]
+    fn first_hit_burn_in_waits_for_every_chain() {
+        let mut r = crate::model::Rng::new(3);
+        let mut chain = |transient: usize| -> Vec<f64> {
+            (0..20_000).map(|t| if t < transient { -9.0 - r.unif() } else { -0.5 * (2.0 * r.unif() - 1.0).powi(2) * 9.0 }).collect()
+        };
+        let good = vec![chain(0), chain(0)];
+        assert!(first_hit_burn_in(&good).unwrap() < 10);
+        let mixed = vec![chain(0), chain(4000), chain(0), chain(3000)];
+        let h = first_hit_burn_in(&mixed).unwrap();
+        assert!((4000..4020).contains(&h), "{h}");
+        let stuck = vec![chain(0), vec![-20.0; 20_000]];
+        assert_eq!(first_hit_burn_in(&stuck), None);
+    }
 
     /// y = a + b t, sigma 0.5, priors a ~ N(1, 2), b ~ N(0, 1): the posterior is Gaussian, known in closed form.
     #[test]

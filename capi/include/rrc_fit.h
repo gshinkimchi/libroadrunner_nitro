@@ -408,7 +408,7 @@ C_DECL_SPEC RRDoubleMatrixPtr rrcCallConv fitLaplace(FitProblemHandle p, const d
 C_DECL_SPEC RRDoubleMatrixPtr rrcCallConv fitLaplaceCovariance(FitProblemHandle p, const double* theta, int n);
 
 /** Sampling options with defaults: method "metropolis", n 10 000 (NUTS 1000), 4 chains, 6 temperatures,
- *  max_temperature 1000, burn-in by Geweke's test, thin 1, seed 0, threads 0 (all cores), level 0.95, equal-tailed
+ *  max_temperature 1000, burn-in found automatically, thin 1, seed 0, threads 0 (all cores), level 0.95, equal-tailed
  *  intervals, NUTS warmup 1000, max_depth 10, target_accept 0.8, Laplace-shaped start on, no starting points (fit
  *  first). */
 C_DECL_SPEC FitSampleOptionsHandle rrcCallConv fitCreateSampleOptions(void);
@@ -418,7 +418,8 @@ C_DECL_SPEC FitSampleOptionsHandle rrcCallConv fitCreateSampleOptions(void);
  *  - "chains": independent chains (at least 2 for R-hat);
  *  - "temperatures": Metropolis, chains per parallel-tempering ladder (1: no tempering); "max_temperature": the
  *    hottest (> 1);
- *  - "burn_in": iterations dropped from the start of each chain (-1: found by Geweke's test, the default);
+ *  - "burn_in": iterations dropped from the start of each chain (-1, the default: the later of Geweke's test and
+ *    the iteration by which every chain's log posterior has reached the median of the chains' second halves);
  *  - "thin": keep every thin-th iteration; "seed"; "threads" (0: all cores);
  *  - "level": credible level; "hpd": 1 for highest-density intervals instead of equal-tailed;
  *  - "warmup", "max_depth", "target_accept": NUTS's tuning iterations (not recorded), at most 2^max_depth steps
@@ -458,8 +459,8 @@ C_DECL_SPEC FitSampleHandle rrcCallConv fitSample(FitProblemHandle p, FitSampleO
 C_DECL_SPEC FitSampleHandle rrcCallConv fitContinueSample(FitProblemHandle p, FitSampleHandle h, int n,
                                                           FitProgressCallback callback, void* user);
 
-/** The run's size: chains, recorded iterations per chain, burn-in dropped from each, burnInFailed 1 when Geweke's
- *  test found no point where the chains had settled (half of each chain was dropped: run longer), cancelled 1
+/** The run's size: chains, recorded iterations per chain, burn-in dropped from each, burnInFailed 1 when no burn-in
+ *  point was found (half of each chain was dropped: run longer), cancelled 1
  *  when the callback stopped it, and the objective (or gradient) evaluations. Any pointer may be NULL. */
 C_DECL_SPEC bool rrcCallConv fitGetSampleInfo(FitSampleHandle h, int* chains, int* draws, int* burnIn, int* burnInFailed,
                                               int* cancelled, double* evaluations);
