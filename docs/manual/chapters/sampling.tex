@@ -136,7 +136,8 @@ credible interval.
 the estimation scales) and \code{samples\_linear}; \code{chains} (chains $\times$ draws $\times$ parameters);
 \code{mean}, \code{median}, \code{sd}, \code{lower}, \code{upper} and their \code{*\_linear} forms;
 \code{intervals\_linear} as a dictionary; \code{rhat}, \code{ess\_bulk}, \code{ess\_tail}, \code{flagged},
-\code{burn\_in}, \code{acceptance}, \code{evaluations}; \code{to\_dataframe()}; and the plots \code{plot\_trace},
+\code{burn\_in}, \code{acceptance}, \code{evaluations}; \code{to\_dataframe()}; \code{prediction\_bands}, bands of
+the model's outputs from the draws (section~\ref{sec:posteriorbands}); and the plots \code{plot\_trace},
 \code{plot\_marginals} and \code{plot\_corner}. \code{hpd=True} gives highest-density intervals (the shortest
 interval holding 95\%) instead of equal-tailed ones.
 
@@ -236,6 +237,113 @@ it.
 \paragraph{The trace.} \code{s.plot\_trace()} draws each chain against the iteration, burn-in shaded. Chains that
 overlap and look like noise around a constant level have mixed; chains at different levels, or wandering slowly,
 have not (figure~\ref{fig:sampletrace}).
+
+\section{How sure is the fitted curve? Bands from the posterior}
+\label{sec:posteriorbands}
+
+Each draw of the sample is a complete set of parameter values that fits the data about as well as the posterior
+says it should. Simulate the model at each of many draws and there is one curve per draw; at each time, the middle
+95\% of those curves is the \emph{credible band} of the model's output. It answers the question of
+section~\ref{sec:curveband}, how precisely the curve is known, without the linear approximation behind the usual
+band. For the first fit and its sample:
+
+\begin{lstlisting}[language=Python]
+b = result.prediction_bands('posterior', sample=s)    # 0.01 s
+print(b)
+value, lower, upper = b['S1']
+i = 100                                               # b.x[100] is time 15
+print(f'{lower[i]:.3f} {value[i]:.3f} {upper[i]:.3f}')
+\end{lstlisting}
+\begin{lstlisting}[style=out]
+<PredictionBands: 1 output(s) at 201 points, 95%, posterior draws: 1000 (0 failed)>
+22.964 23.720 24.421
+\end{lstlisting}
+
+\paragraph{Reading it.} At time 15 the model's \code{S1} lies between 22.96 and 24.42 with 95\% posterior
+probability; \code{value} is the median of the 1000 curves there. The linear band of section~\ref{sec:bands} gives
+23.03 to 24.44 at the same time, and the two bands nearly coincide everywhere (figure~\ref{fig:samplebands}, left).
+That is expected: this model is nearly linear in its parameters over the region the data allow, which is also why
+the credible intervals of \code{k1} and \code{k2} matched the Fisher intervals (section~\ref{sec:samplefirst}).
+The posterior band includes the uncertainty of the measurement error, which was sampled with the parameters; the
+linear band allows for it with Student's $t$ multiplier (section~\ref{sec:curveband}).
+
+\paragraph{When the two bands differ.} The linear band is the fitted value plus or minus a multiple of a standard
+deviation, always symmetric, and it can go where no parameter values could take the model, below zero for
+example. The posterior band is made of the model's own curves, so it is asymmetric where the model responds
+unevenly to its parameters and stays within what the model can do. The two part company when parameters are poorly
+determined, when the model is strongly nonlinear in them over their intervals, or when the posterior has several
+regions of good fits; then trust the posterior band, provided the sample passed its diagnostics
+(section~\ref{sec:diagnostics}). A curve can be well determined even when single parameters are not: correlated
+parameters (figure~\ref{fig:samplecorner}) can move together without moving the curve.
+
+\paragraph{How many draws.} The band is computed from \code{draws} draws (default 1000), evenly spaced over the
+pooled samples so that every chain contributes; all of them when the sample has fewer. Each draw costs one
+simulation. With 1000 draws, 25 curves lie beyond each edge of a 95\% band, enough for a smooth edge; more draws
+make the edges steadier, not the band wider. Successive draws of a chain are correlated, so thinning loses little.
+
+\subsection{Where new measurements fall: the posterior predictive band}
+
+The credible band is for the curve, not for the points: a new measurement also carries its measurement error. With
+\code{noise=True}, each draw's simulated output gets one random measurement error, drawn from the noise model with
+that draw's own \code{sigma}:
+
+\begin{lstlisting}[language=Python]
+pp = result.prediction_bands('posterior', sample=s, noise=True, draws=4000)
+\end{lstlisting}
+\begin{lstlisting}[style=outwider]
+<PredictionBands: 1 output(s) at 201 points, 95%, posterior draws: 4000 (0 failed), measurement noise included>
+\end{lstlisting}
+
+At time 15 it runs from 21.80 to 25.61, more than twice the width of the credible band: as for the prediction
+interval of a straight line (section~\ref{sec:curveband}), the measurement noise, not the uncertainty of the curve,
+sets the width. This is the \emph{posterior predictive band}. It carries three uncertainties at once: of the
+parameters, of the measurement error itself, and the measurement noise. Its edges are percentiles of random values,
+so they are a little ragged (figure~\ref{fig:samplebands}, right); more draws smooth them. Near time 0 it dips below
+zero, since a normal error around 0 can be negative; a log-normal noise model (\code{transformation='log'} on the
+observable) keeps it positive.
+
+\paragraph{A check of the fit.} About 95\% of the data should lie inside the 95\% posterior predictive band. Here
+all 10 do. Many points outside it, points outside at one end of the time course, or long runs of points on one side
+of the median say that the model or its noise model does not describe the data. Points well inside throughout say
+the measurement error may be overestimated. This is a mild check, because the same data made the posterior, which
+pulls the band towards them; it finds a model that cannot follow the data, or a noise model of the wrong size, but
+it is not a test against new data.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\textwidth]{sample_bands}
+\caption{Bands of the first fit from its posterior sample. Left: the 95\% credible band of the curve (lines) from
+1000 draws and the linear band (grey), which nearly coincide. Right: the 95\% posterior predictive band (light) from
+4000 draws, where new measurements are expected, around the credible band (dark); all 10 data points lie inside.}
+\label{fig:samplebands}
+\end{figure}
+
+\paragraph{Plotting.} \code{result.plot(bands='posterior')} draws the data, the fitted curve and the credible band;
+\code{noise=True} the posterior predictive band. Both use \code{result.sample\_result}, the sample kept from an
+earlier call; without one, they sample first, with \code{sample()}'s defaults, and keep the result there. A
+\code{sample} given to \code{prediction\_bands} is used but not kept. A sample read from a file
+(\code{fit.SampleResult.from\_json}) works too.
+
+\paragraph{Step by step.} After \code{f.sample()}, \code{f.plot\_posterior\_bands()} draws the credible band and
+\code{f.plot\_posterior\_bands(noise=True)} the posterior predictive band with the data: in a class, the picture
+that shows whether the fitted model, uncertainty included, accounts for what was measured.
+
+\paragraph{Any problem, any output.} For a \code{Problem} sampled directly, the result itself computes bands of any
+output: an observable, or a formula over model symbols, at any times, in any condition of the problem:
+
+\begin{lstlisting}[language=Python]
+s = problem.sample(start=r)
+b = s.prediction_bands(['S1', 'S1 + S2'], times, 'control')      # credible
+pp = s.prediction_bands('S1_obs', times, 'control', noise=True)   # predictive
+\end{lstlisting}
+
+\code{noise=True} needs observables, since a formula has no noise model. The noise follows each observable's
+model: normal or Laplace, on its transformed scale (log-normal for \code{transformation='log'}), with the \code{sigma} its
+noise formula gives at each draw, so estimated noise parameters vary with the draws. \code{seed} fixes the random
+errors: the same seed gives the same band. \code{problem.prediction\_bands(theta, outputs, times, condition,
+method='posterior', ensemble=s)} is the same call, and takes an array of draws as well. \code{noise=True} works for
+a bootstrap ensemble too (\code{result.prediction\_bands('bootstrap', noise=True)}), giving a prediction band from
+the bootstrap; the linear band has no noise option.
 
 \section{The samplers}
 \label{sec:samplers}
@@ -528,8 +636,23 @@ Options are set by name with \code{fitSetSampleOption}: \code{"n"}, \code{"chain
 \code{"burn\_in"}, \code{"seed"}, \code{"level"}, \code{"warmup"}, \code{"target\_accept"} and others, as in the
 table below. \code{fitGetSamples} returns the pooled draws, \code{fitGetSampleChain} one chain with its log posterior
 (for trace plots), \code{fitGetSampleChainStats} the acceptance and, for NUTS, divergences and tree depth;
-\code{fitContinueSample} runs more iterations from where a run stopped. The complete program, which checks that both
-samplers converge, is \code{capi/examples/sample.c}.
+\code{fitContinueSample} runs more iterations from where a run stopped.
+
+Bands from the posterior (section~\ref{sec:posteriorbands}) use the prediction functions with the draws as the
+ensemble: a prediction of the outputs, then the rows of \code{fitGetSamples} (or an evenly spaced subset of them)
+as the members.
+
+\begin{lstlisting}[language=C]
+RRDoubleMatrixPtr d = fitGetSamples(s);                   /* draws x parameters */
+FitPredictionHandle pr = fitCreatePrediction(p, "c", NULL, 1, outs, nTimes, times);
+RRDoubleMatrixPtr cred = fitGetPredictionBandsEnsemble(pr, d->Data, d->RSize, d->CSize, 0.95, NULL);
+RRDoubleMatrixPtr pp = fitGetPredictionBandsEnsembleNoise(pr, d->Data, d->RSize, d->CSize, 0.95, 3, NULL);
+\end{lstlisting}
+
+Each row is [time, output index, median, lower, upper]. The second call adds the measurement noise, from the
+given seed (here 3): the posterior predictive band (outputs must be observables). The complete
+program, which checks that both samplers converge and that the predictive band holds the data, is
+\code{capi/examples/sample.c}.
 
 \section{Options}
 \label{sec:sampleoptions}

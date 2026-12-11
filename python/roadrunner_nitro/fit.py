@@ -307,23 +307,32 @@ class Problem:
         return df
 
     def prediction_bands(self, theta, outputs, times, condition, preequilibration=None, method='linear', level=0.95,
-                         cov=None, ensemble=None, dof=None):
+                         cov=None, ensemble=None, dof=None, noise=False, draws=1000, seed=0):
         """Confidence bands of model outputs at theta: each output (an observable id, or a formula over model
         symbols such as 'S1' or 'S1 + S2') at each time (inf: the steady state) in a condition, optionally started from
         the steady state of a pre-equilibration condition. method 'linear': from a covariance of theta (cov; default
         the Fisher covariance at theta, least-squares problems), the output +/- z sd with sd from the output's exact
         derivatives; fast, exact for a model linear in its parameters. method 'ensemble': the outputs simulated at
-        each parameter vector of `ensemble` (a BootstrapResult, whose converged replicates are used, or an array
-        members x parameters on the parameter scales), with their median and percentile interval; valid for
-        nonlinear models. Bands of the model output, without measurement noise. dof: for method 'linear' when the
-        measurement error was estimated from the same data, its degrees of freedom (measurements less estimated
-        parameters): z is then Student's t quantile rather than the normal one (see fisher). Computed by the library
-        (C: fitCreatePrediction). Returns PredictionBands."""
+        each parameter vector of `ensemble` (a BootstrapResult, whose converged replicates are used, a SampleResult,
+        or an array members x parameters on the parameter scales), with their median and percentile interval; valid
+        for nonlinear models. method 'posterior': the same with posterior draws (ensemble a SampleResult of this
+        problem, or an array of its draws): a credible band, the range the model output takes over the posterior;
+        theta is then not used. Of a SampleResult, `draws` draws are used (default 1000), evenly spaced over its
+        pooled samples (all of them when it has fewer). dof: for method 'linear' when the measurement error was
+        estimated from the same data, its degrees of freedom (measurements less estimated parameters): z is then
+        Student's t quantile rather than the normal one (see fisher).
+
+        Bands of the model output, without measurement noise, unless noise=True (ensemble methods only): each
+        member's output then gets one draw of its observable's noise (normal or Laplace, on the observable's scale,
+        with the sigma the noise model gives at that member), from `seed`. The band then covers new measurements:
+        with posterior draws it is the posterior predictive band, and about `level` of the data should lie inside it
+        when the model and its noise model fit. Every output must then be an observable (a formula has no noise
+        model). Computed by the library (C: fitCreatePrediction). Returns PredictionBands."""
         outputs = [outputs] if isinstance(outputs, str) else list(outputs)
         times = np.atleast_1d(np.asarray(times, dtype=float))
         points = [(condition, preequilibration or '', o, float(t)) for t in times for o in outputs]
         return _bands(self, self._p.prediction(points), self._theta(theta), times, outputs, method, level, cov, ensemble,
-                      'time', dof)
+                      'time', dof, noise=noise, draws=draws, seed=seed)
 
     def plot_residuals(self, theta, standardized=True, kind='time', ax=None):
         """Plot the residuals at theta, one colour per observable: kind 'time' (against time; steady-state
@@ -872,6 +881,23 @@ class SampleResult:
         """{id: (lower, upper)}: the credible intervals as linear values."""
         return {i: (float(lo), float(hi)) for i, lo, hi in zip(self.ids, self.lower_linear, self.upper_linear)}
 
+    def prediction_bands(self, outputs, times, condition, preequilibration=None, level=None, draws=1000, noise=False,
+                         seed=0):
+        """Credible bands of model outputs from the posterior: each output (an observable id, or a formula over model
+        symbols) at each time (inf: the steady state) in a condition of the sampled problem, simulated at `draws`
+        draws evenly spaced over the samples (default 1000; all of them when there are fewer), with the median and
+        the equal-tailed interval at `level` (default the sample's) of the simulated values. noise=True adds the
+        measurement noise to each draw's outputs (observables only): the posterior predictive band, where new
+        measurements are expected; about `level` of the data should lie inside it when the model fits. Only for a run
+        made in this session (a result read from a file has no problem). Returns PredictionBands
+        (Problem.prediction_bands with method 'posterior')."""
+        if self._problem is None:
+            raise ValueError('prediction_bands: this result was loaded from a file; give its samples to '
+                             "Problem.prediction_bands(..., method='posterior', ensemble=result.samples)")
+        return self._problem.prediction_bands(self.median, outputs, times, condition, preequilibration,
+                                              method='posterior', level=self.level if level is None else level,
+                                              ensemble=self, noise=noise, draws=draws, seed=seed)
+
     def continue_(self, n, callback=None):
         """n more iterations of every chain, from where this run stopped (same seed stream): a new SampleResult over
         all iterations so far."""
@@ -1354,10 +1380,25 @@ def fit_model(model, data, params, sigma=None, n_starts=10, seed=0, level=0.95, 
                          dof=dof, _sampler=sampler)
 
 
-def _bands(problem, pred, theta, xs, outputs, method, level, cov, ensemble, xlabel, dof=None):
+def _thin(samples, draws):
+    """At most `draws` rows of samples, evenly spaced over them (pooled chains: every chain is represented)."""
+    samples = np.asarray(samples, dtype=float)
+    draws = int(draws)
+    if draws < 1:
+        raise ValueError('draws: at least 1')
+    if len(samples) <= draws:
+        return samples
+    return samples[np.unique(np.linspace(0, len(samples) - 1, draws).round().astype(int))]
+
+
+def _bands(problem, pred, theta, xs, outputs, method, level, cov, ensemble, xlabel, dof=None, noise=False, draws=1000,
+           seed=0):
     """PredictionBands from a core prediction whose points are every output at every x (x-major); dof: Student's t
-    multiplier for a linear band when the error was estimated (None: normal)."""
+    multiplier for a linear band when the error was estimated (None: normal); noise: add the measurement noise to an
+    ensemble band (from seed); draws: the draws of a SampleResult used."""
     nx, no = len(xs), len(outputs)
+    if noise and method == 'linear':
+        raise ValueError("noise: only for the ensemble methods ('bootstrap', 'ensemble', 'posterior')")
     if method == 'linear':
         if cov is None:
             if not problem.least_squares:
@@ -1368,27 +1409,42 @@ def _bands(problem, pred, theta, xs, outputs, method, level, cov, ensemble, xlab
         b = np.asarray(pred.linear(theta, cov.ravel(), float(level), None if dof is None else float(dof))).reshape(nx, no, 4)
         return PredictionBands(x=np.asarray(xs), outputs=outputs, value=b[:, :, 0], lower=b[:, :, 2], upper=b[:, :, 3],
                                sd=b[:, :, 1], method='linear', level=level, xlabel=xlabel)
-    if method in ('ensemble', 'bootstrap'):
+    if method in ('ensemble', 'bootstrap', 'posterior'):
         if ensemble is None:
-            raise ValueError("method='ensemble' needs ensemble= (a BootstrapResult or an array of parameter vectors)")
+            raise ValueError(f"method={method!r} needs ensemble= (a BootstrapResult, a SampleResult or an array of "
+                             "parameter vectors)")
+        kind = 'posterior' if method == 'posterior' or isinstance(ensemble, SampleResult) else 'ensemble'
         if isinstance(ensemble, BootstrapResult):
+            if method == 'posterior':
+                raise ValueError("method='posterior' needs posterior draws (a SampleResult), not a bootstrap")
             members = np.asarray(ensemble.x)[np.asarray(ensemble.converged, dtype=bool)]
+        elif isinstance(ensemble, SampleResult):
+            members = _thin(ensemble.samples, draws)
         else:
             members = np.atleast_2d(np.asarray(ensemble, dtype=float))
-        b, failed = pred.ensemble(np.ascontiguousarray(members).ravel(), float(level))
+        n = len(problem.scales)
+        if members.shape[1] != n:
+            hint = (' (a sample of another problem: fit_model samples the measurement error with the parameters; use '
+                    'SampleResult.prediction_bands or ModelFit.prediction_bands)' if isinstance(ensemble, SampleResult) else '')
+            raise ValueError(f'ensemble: {members.shape[1]} parameter values per member, this problem has {n}{hint}')
+        flat = np.ascontiguousarray(members).ravel()
+        b, failed = pred.ensemble(flat, float(level), int(seed)) if noise else pred.ensemble(flat, float(level))
         b = np.asarray(b).reshape(nx, no, 3)
         return PredictionBands(x=np.asarray(xs), outputs=outputs, value=b[:, :, 0], lower=b[:, :, 1], upper=b[:, :, 2],
-                               method='ensemble', level=level, n_failed=int(failed), n_members=len(members), xlabel=xlabel)
-    raise ValueError(f"method: {method!r} (use 'linear' or 'ensemble')")
+                               method=kind, level=level, n_failed=int(failed), n_members=len(members), xlabel=xlabel,
+                               noise=bool(noise))
+    raise ValueError(f"method: {method!r} (use 'linear', 'ensemble' or 'posterior')")
 
 
 @dataclass(repr=False)
 class PredictionBands:
-    """Confidence bands of model outputs: x (the times, or the values of the independent variable), outputs (their
-    names), and value, lower, upper as arrays [len(x), outputs]. value is the output at the fit (method 'linear') or
-    the ensemble's median (method 'ensemble'); sd the linearized standard deviation (None for an ensemble);
-    n_members and n_failed the ensemble's size and the members that failed to simulate. Bands of the model output,
-    not intervals for new measurements."""
+    """Bands of model outputs: x (the times, or the values of the independent variable), outputs (their names), and
+    value, lower, upper as arrays [len(x), outputs]. method: 'linear', 'ensemble' (bootstrap replicates or another
+    ensemble) or 'posterior' (posterior draws: credible bands). value is the output at the fit (method 'linear') or
+    the ensemble's median; sd the linearized standard deviation (None for an ensemble); n_members and n_failed the
+    ensemble's size and the members that failed to simulate. noise False: bands of the model output, not intervals
+    for new measurements; True: the measurement noise is included, so the band is where new measurements are
+    expected (with posterior draws, the posterior predictive band)."""
     x: np.ndarray
     outputs: list
     value: np.ndarray
@@ -1400,6 +1456,7 @@ class PredictionBands:
     n_members: int = 0
     n_failed: int = 0
     xlabel: str = 'time'
+    noise: bool = False
 
     def __getitem__(self, output):
         """(value, lower, upper) of one output."""
@@ -1420,7 +1477,13 @@ class PredictionBands:
         return ax
 
     def __repr__(self):
-        how = 'linearized' if self.method == 'linear' else f'ensemble of {self.n_members} ({self.n_failed} failed)'
+        if self.method == 'linear':
+            how = 'linearized'
+        else:
+            what = 'posterior draws' if self.method == 'posterior' else 'ensemble'
+            how = f'{what}: {self.n_members} ({self.n_failed} failed)'
+        if self.noise:
+            how += ', measurement noise included'
         return (f'<PredictionBands: {len(self.outputs)} output(s) at {len(self.x)} points, {self.level:.0%}, {how}>')
 
 
@@ -1497,6 +1560,7 @@ class ModelFit:
     sigma_joint: bool = False
     x: str = 'time'
     bootstrap_result: object = None  # the bootstrap behind prediction_bands(method='bootstrap'), once made
+    sample_result: object = None  # the posterior sample behind prediction_bands(method='posterior'), once made
     dof: object = None  # degrees of freedom of an error estimated from the data (n - k), behind the t multiplier
     _sampler: object = None  # () -> (problem to sample, start): see sample
 
@@ -1578,15 +1642,15 @@ class ModelFit:
             rows.append([v] + [rr.getValue(c) for c in sels])
         return NamedArray(np.array(rows), colnames=[self.x] + sels)
 
-    def plot(self, ax=None, bands=None):
-        """Data (points) and the fitted model (lines), one colour per measured quantity. bands: None, 'linear' or
-        'bootstrap' (prediction_bands with that method and its defaults), or a PredictionBands to draw: the band is
-        shaded around each curve. Needs matplotlib."""
+    def plot(self, ax=None, bands=None, noise=False):
+        """Data (points) and the fitted model (lines), one colour per measured quantity. bands: None, 'linear',
+        'bootstrap' or 'posterior' (prediction_bands with that method and its defaults, with noise), or a
+        PredictionBands to draw: the band is shaded around each curve. Needs matplotlib."""
         import matplotlib.pyplot as plt
         if ax is None:
             _, ax = plt.subplots(figsize=(6, 4))
         if isinstance(bands, str):
-            bands = self.prediction_bands(method=bands)
+            bands = self.prediction_bands(method=bands, noise=noise)
         sim = np.asarray(self.simulate())
         for q, (name, vals) in enumerate(self.data.items()):
             c = f'C{q % 10}'
@@ -1600,36 +1664,41 @@ class ModelFit:
         return ax
 
     def prediction_bands(self, method='linear', level=None, points=201, end=None, n_bootstrap=1000, seed=0,
-                         threads=0):
-        """Confidence bands of the fitted curves (every measured quantity) at `points` values of x from 0 (time) or
-        the smallest x in the data to `end` (default: the largest). method 'linear' (default): from the Fisher
+                         threads=0, noise=False, sample=None, draws=1000):
+        """Bands of the fitted curves (every measured quantity) at `points` values of x from 0 (time) or the smallest
+        x in the data to `end` (default: the largest). method 'linear' (default): a confidence band from the Fisher
         covariance of the fit, fast; 'bootstrap': from a parametric bootstrap of n_bootstrap replicates (kept in
         result.bootstrap_result and reused), the percentile band of the replicates' curves; slower, valid for
-        nonlinear models. level: default the fit's. threads: the cores the bootstrap may use (0, the default:
-        all). Computed by the library. Returns PredictionBands."""
+        nonlinear models; 'posterior': a credible band from posterior draws, the curves at `draws` draws (default
+        1000) of `sample` (a SampleResult of this fit; None: result.sample_result, or else this fit's sample() with
+        its defaults and this seed and threads, kept in result.sample_result). level: default the fit's. threads:
+        the cores the bootstrap or the sampler may use (0, the default: all).
+
+        noise=True (bootstrap and posterior): the measurement noise is added to each curve, so the band is where new
+        measurements are expected, not only the model curve; with posterior draws, the posterior predictive band
+        (with the error estimated, each draw's own error). About `level` of the data points should lie inside it
+        when the model fits: plot(bands='posterior', noise=True) shows that check. Computed by the library. Returns
+        PredictionBands."""
         level = self.level if level is None else level
         best = self.result.best
-        names = list(self.data)
-        if self.x == 'time':
-            hi = float(np.max(self.x_values)) if end is None else float(end)
-            xs = np.linspace(0.0, hi, points)
-            pred = self.problem._p.prediction([('data', '', n, float(t)) for t in xs for n in names])
+        if method == 'posterior':
+            s = sample if sample is not None else self.sample_result
+            if s is None:
+                s = self.sample(seed=seed, threads=threads)
+            if sample is None:
+                self.sample_result = s
+            # the problem that was sampled: with an estimated error, it has the error as a parameter too
+            problem = s._problem if s._problem is not None else (self._sampler()[0] if self._sampler is not None
+                                                                  else self.problem)
         else:
-            hi = float(np.max(self.x_values)) if end is None else float(end)
-            xs = np.linspace(float(np.min(self.x_values)), hi, points)
-            from .roadrunner import RoadRunner
-            rr = RoadRunner(self.sbml)
-            stateful = bool(rr.model.getFloatingSpeciesIds()) or bool(rr.getRateRuleIds())
-            t_read = float('inf') if stateful else 0.0
-            sym = _symbol(self.x)
-            conds = [(f'__band{i}', [(sym, float(v))]) for i, v in enumerate(xs)]
-            pred = self.problem._p.prediction([(f'__band{i}', '', n, t_read) for i in range(len(xs)) for n in names],
-                                              conds)
+            problem = self.problem
+        pred, xs, names = self._prediction(problem, points, end)
         if method == 'linear':
             if self.fisher is None:
                 raise ValueError("this fit's intervals are profile intervals (no Fisher covariance): use "
-                                 "method='bootstrap'")
-            return _bands(self.problem, pred, best, xs, names, 'linear', level, self.fisher.cov, None, self.x, self.dof)
+                                 "method='bootstrap' or 'posterior'")
+            return _bands(problem, pred, best, xs, names, 'linear', level, self.fisher.cov, None, self.x, self.dof,
+                          noise=noise)
         if method == 'bootstrap':
             b = self.bootstrap_result
             # reused for the same n_bootstrap and seed (a result set by hand carries no seed: reused by size)
@@ -1637,12 +1706,33 @@ class ModelFit:
                 b = self.problem.bootstrap(best, n=n_bootstrap, seed=seed, level=level, threads=threads)
                 b._seed = seed
                 self.bootstrap_result = b
-            bands = _bands(self.problem, pred, best, xs, names, 'ensemble', level, None, b, self.x)
+            bands = _bands(problem, pred, best, xs, names, 'ensemble', level, None, b, self.x, noise=noise, seed=seed)
             if self.sigma_estimated and not np.isfinite(self.sigma):
                 # no error estimate (n <= k): the replicates' noise was sigma = 1, an arbitrary scale
                 bands.value, bands.lower, bands.upper = (np.full_like(bands.value, np.nan) for _ in range(3))
             return bands
-        raise ValueError(f"method: {method!r} (use 'linear' or 'bootstrap')")
+        if method == 'posterior':
+            return _bands(problem, pred, None, xs, names, 'posterior', level, None, s, self.x, noise=noise,
+                          draws=draws, seed=seed)
+        raise ValueError(f"method: {method!r} (use 'linear', 'bootstrap' or 'posterior')")
+
+    def _prediction(self, problem, points, end):
+        """(core prediction of every measured quantity at `points` values of x, the x values, the quantities) from
+        `problem` (this fit's problem, or the one that was sampled)."""
+        names = list(self.data)
+        hi = float(np.max(self.x_values)) if end is None else float(end)
+        if self.x == 'time':
+            xs = np.linspace(0.0, hi, points)
+            return problem._p.prediction([('data', '', n, float(t)) for t in xs for n in names]), xs, names
+        xs = np.linspace(float(np.min(self.x_values)), hi, points)
+        from .roadrunner import RoadRunner
+        rr = RoadRunner(self.sbml)
+        stateful = bool(rr.model.getFloatingSpeciesIds()) or bool(rr.getRateRuleIds())
+        t_read = float('inf') if stateful else 0.0
+        sym = _symbol(self.x)
+        conds = [(f'__band{i}', [(sym, float(v))]) for i, v in enumerate(xs)]
+        pred = problem._p.prediction([(f'__band{i}', '', n, t_read) for i in range(len(xs)) for n in names], conds)
+        return pred, xs, names
 
     def residuals(self, standardized=False):
         """{measured quantity: residuals}, data minus fit, laid out as `data` (NaN where a value is missing), so
@@ -1725,6 +1815,7 @@ class ModelFitter:
         s = f.sample()                              # credible intervals and diagnostics
         print(s)
         f.plot_posterior()                          # histograms, with the fit's intervals for comparison
+        f.plot_posterior_bands(noise=True)          # the data inside the posterior predictive band?
     """
 
     def __init__(self):
@@ -1948,6 +2039,20 @@ class ModelFitter:
             return s.plot_corner(ids)
         r = self._fitted[1]
         return s.plot_marginals(ids, compare=r.profile if r.profile is not None else r.fisher)
+
+    def plot_posterior_bands(self, noise=False, draws=1000, seed=0, ax=None):
+        """Draw the data and the fitted curves with the band the last sample gives them (call sample first): the
+        curves simulated at `draws` posterior draws, shaded between the equal-tailed limits at the fit's level.
+        noise=False: the credible band of the model curve, how sure the curve is. noise=True: the measurement noise
+        added, the posterior predictive band, where new measurements are expected; about that fraction of the data
+        points should lie inside it when the model fits, and points well outside it show where it does not. Needs
+        matplotlib; returns the axes."""
+        s = getattr(self, '_posterior', None)
+        if s is None:
+            raise ValueError('plot_posterior_bands: sample first (sample)')
+        r = self._fitted[1]
+        bands = r.prediction_bands('posterior', sample=s, noise=noise, draws=draws, seed=seed)
+        return r.plot(ax=ax, bands=bands)
 
     def __repr__(self):
         n = sum(len(x) for _, x, _ in self._meas)

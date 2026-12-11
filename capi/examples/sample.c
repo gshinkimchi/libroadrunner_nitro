@@ -1,6 +1,7 @@
 /* Posterior sampling (MCMC) with roadrunner_nitro's fitting C API (rrc_fit.h), from C: fit first, then the Laplace
- * approximation, then sampling with the chains started at the fit (adaptive Metropolis, then NUTS). Exits 1 if a
- * run has not converged or misses the parameters the data were made from, so it doubles as an end-to-end test.
+ * approximation, then sampling with the chains started at the fit (adaptive Metropolis, then NUTS), then credible
+ * and posterior predictive bands from the draws. Exits 1 if a run has not converged, misses the parameters the data
+ * were made from, or its predictive band misses the data, so it doubles as an end-to-end test.
  * Build and run from the repository folder:
  *
  *   cargo build --release -p roadrunner_nitro_c_api
@@ -130,7 +131,40 @@ int main(void) {
     if (!u) return fail("fitSample (nuts)");
     ok = report(p, u, truth) && ok;
 
-    printf(ok ? "converged, and the credible intervals hold the true parameters\n" : "FAILED\n");
+    /* 4. bands from the posterior: S1 at the data times simulated at 500 evenly spaced draws of the Metropolis run;
+     *    the credible band of the model curve, then the posterior predictive band (the measurement noise added),
+     *    which should hold about 95% of the data */
+    RRDoubleMatrixPtr all = fitGetSamples(s);
+    int m = 500 < all->RSize ? 500 : all->RSize, nf = all->CSize;
+    double thin[500 * 2];
+    for (int k = 0; k < m; k++) {
+        int row = (int)((double)k * (all->RSize - 1) / (m - 1) + 0.5);
+        for (int j = 0; j < nf; j++) thin[k * nf + j] = all->Data[row * nf + j];
+    }
+    const char *outs[1] = {"S1_obs"};
+    FitPredictionHandle pr = fitCreatePrediction(p, "c", NULL, 1, outs, 12, times);
+    if (!pr) return fail("fitCreatePrediction");
+    RRDoubleMatrixPtr cred = fitGetPredictionBandsEnsemble(pr, thin, m, nf, 0.95, NULL);
+    RRDoubleMatrixPtr pp = fitGetPredictionBandsEnsembleNoise(pr, thin, m, nf, 0.95, 3, NULL);
+    if (!cred || !pp) return fail("posterior bands");
+    int inside = 0;
+    printf("bands from %d posterior draws (time: data, 95%% credible band, 95%% posterior predictive band):\n", m);
+    for (int i = 0; i < 12; i++) {
+        const double *c = cred->Data + 5 * i, *q = pp->Data + 5 * i;
+        inside += q[3] <= s1[i] && s1[i] <= q[4];
+        if (i % 3 == 0)
+            printf("  t %4.0f: %6.3f  [%6.3f, %6.3f]  [%6.3f, %6.3f]\n", times[i], s1[i], c[3], c[4], q[3], q[4]);
+        ok = ok && q[3] < c[3] && c[4] < q[4]; /* the noise widens the band */
+    }
+    printf("  %d of 12 data points inside the posterior predictive band\n", inside);
+    ok = ok && inside >= 10;
+    freeMatrix(pp);
+    freeMatrix(cred);
+    fitFreePrediction(pr);
+    freeMatrix(all);
+
+    printf(ok ? "converged, the credible intervals hold the true parameters, and the predictive band holds the data\n"
+              : "FAILED\n");
     fitFreeSampleResult(u);
     fitFreeSampleResult(s);
     fitFreeSampleOptions(o);

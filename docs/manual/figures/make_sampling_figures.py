@@ -50,10 +50,47 @@ def first():
     save('sample_first', (8, 2.8))
     s.plot_corner()
     save('sample_corner', (5, 5))
+    bands(result, s)
     t = time.time()
     s2 = result.sample(method='nuts')
     print(f'[{time.time() - t:.1f} s]')
     print(s2)
+
+
+def bands(result, s):
+    """Bands of the fitted curve from the posterior: the credible band beside the linear band, and the posterior
+    predictive band over the data (section 8.5)."""
+    t = time.time()
+    b = result.prediction_bands('posterior', sample=s)
+    print(f'[credible band, 1000 draws: {time.time() - t:.2f} s]')
+    print(b)
+    pp = result.prediction_bands('posterior', sample=s, noise=True, draws=4000)
+    print(pp)
+    lin = result.prediction_bands('linear')
+    i = 100  # time 15
+    for name, x in (('linear', lin), ('posterior', b), ('predictive', pp)):
+        print(f'{name:10s} t = {x.x[i]:g}: {x.lower[i, 0]:.3f} {x.value[i, 0]:.3f} {x.upper[i, 0]:.3f}')
+    data_t = np.asarray(FIRST_DATA['time'], dtype=float)
+    data_y = np.asarray(FIRST_DATA['S1'])
+    lo, hi = np.interp(data_t, pp.x, pp.lower[:, 0]), np.interp(data_t, pp.x, pp.upper[:, 0])
+    inside = (lo <= data_y) & (data_y <= hi)
+    print(f'{inside.sum()} of {len(data_y)} data points inside the posterior predictive band')
+    fig, (a1, a2) = plt.subplots(1, 2, sharey=True)
+    a1.fill_between(lin.x, lin.lower[:, 0], lin.upper[:, 0], color='0.6', alpha=0.5, lw=0, label='linear band')
+    a1.plot(b.x, b.lower[:, 0], 'C0-', lw=1.2, label='posterior credible band')
+    a1.plot(b.x, b.upper[:, 0], 'C0-', lw=1.2)
+    a1.plot(data_t, data_y, 'ko', ms=4, label='data')
+    a1.set_xlabel('time')
+    a1.set_ylabel('S1')
+    a1.legend(loc='lower right', fontsize=8)
+    a1.set_title('the curve', fontsize=10)
+    a2.fill_between(pp.x, pp.lower[:, 0], pp.upper[:, 0], color='C1', alpha=0.25, lw=0, label='posterior predictive band')
+    a2.fill_between(b.x, b.lower[:, 0], b.upper[:, 0], color='C0', alpha=0.5, lw=0, label='credible band')
+    a2.plot(data_t, data_y, 'ko', ms=4, label='data')
+    a2.set_xlabel('time')
+    a2.legend(loc='lower right', fontsize=8)
+    a2.set_title('new measurements', fontsize=10)
+    save('sample_bands', (9, 3.4))
 
 
 def boehm(path):

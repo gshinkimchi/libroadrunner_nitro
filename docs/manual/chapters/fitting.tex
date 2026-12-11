@@ -571,6 +571,8 @@ whatever the parameters are (figure~\ref{fig:bands}).
         far from linear in its parameters, or a parameter is poorly estimated. The bootstrap is kept in
         \code{result.bootstrap\_result} and used again by later calls. \code{threads} limits the cores it uses
         (default 0: all).
+  \item \code{'posterior'}: the curves at 1000 draws of a posterior sample (chapter~\ref{ch:sampling}), the
+        middle 95\% of them a credible band (section~\ref{sec:posteriorbands}).
 \end{itemize}
 
 For the first fit the two are close: at time 15 the bootstrap band is 23.16 to 24.37 (median 23.73), a little
@@ -590,7 +592,8 @@ Options: \code{level} (default the fit's, 0.95), \code{points} (default 201) and
 data time or largest x). With \code{x=} (section~\ref{sec:xvar}) the band runs over x.
 
 \paragraph{What a band is not.} It is a band for the model's curve, not for new measurements: a new measurement
-also carries its own noise, so it scatters more widely than the band. And it is only as good as the model: if the
+also carries its own noise, so it scatters more widely than the band (\code{noise=True} on a bootstrap or
+posterior band includes it: section~\ref{sec:posteriorbands}). And it is only as good as the model: if the
 residuals show a pattern (section~\ref{sec:residuals}), the band of a wrong model is narrow around the wrong
 curve.
 

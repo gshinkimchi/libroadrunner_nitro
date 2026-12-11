@@ -356,9 +356,20 @@ C_DECL_SPEC RRDoubleMatrixPtr rrcCallConv fitGetPredictionBandsLinear(FitPredict
 /** Ensemble bands: the outputs simulated at each of `members` parameter vectors (thetas: members x n, row-major,
  *  e.g. the estimates of fitGetBootstrapReplicates); one row per point, [time, output index, median, lower, upper],
  *  the percentile interval at confidence level. numFailed (may be NULL) receives how many members failed to
- *  simulate (left out). */
+ *  simulate (left out). With posterior draws as the members (the rows of fitGetSamples, or an evenly spaced subset
+ *  of a few hundred to a thousand of them), the bands are credible bands of the model output. */
 C_DECL_SPEC RRDoubleMatrixPtr rrcCallConv fitGetPredictionBandsEnsemble(FitPredictionHandle h, const double* thetas,
                                                                         int members, int n, double level, int* numFailed);
+
+/** As fitGetPredictionBandsEnsemble, with the measurement noise added: each member's output at each point gets one
+ *  draw of its observable's noise (normal or Laplace with the sigma the noise model gives at that member, on the
+ *  observable's transformed scale), from seed (the same seed gives the same bands whatever the number of threads).
+ *  The bands then cover new measurements; with posterior draws they are the posterior predictive bands, inside which
+ *  about `level` of the data should lie when the model fits. Every output must be an observable of the problem (a
+ *  formula has no noise model): NULL otherwise. */
+C_DECL_SPEC RRDoubleMatrixPtr rrcCallConv fitGetPredictionBandsEnsembleNoise(FitPredictionHandle h, const double* thetas,
+                                                                             int members, int n, double level,
+                                                                             unsigned long long seed, int* numFailed);
 
 /** Free a prediction. */
 C_DECL_SPEC bool rrcCallConv fitFreePrediction(FitPredictionHandle h);

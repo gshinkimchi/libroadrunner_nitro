@@ -552,9 +552,14 @@ impl PyFitPrediction {
     }
 
     /// Ensemble bands: ([points, 3] of median, lower, upper, members that failed), thetas flattened members x n.
-    fn ensemble<'py>(&self, py: Python<'py>, thetas: PyReadonlyArray1<f64>, level: f64) -> PyResult<(Bound<'py, PyAny>, usize)> {
+    /// noise_seed: add one draw of the measurement noise per member and point, from this seed (None: no noise).
+    #[pyo3(signature = (thetas, level, noise_seed=None))]
+    fn ensemble<'py>(&self, py: Python<'py>, thetas: PyReadonlyArray1<f64>, level: f64, noise_seed: Option<u64>) -> PyResult<(Bound<'py, PyAny>, usize)> {
         let t: Vec<f64> = thetas.as_array().iter().copied().collect();
-        let (b, failed) = py.detach(|| self.p.ensemble(&t, level)).map_err(verr)?;
+        let (b, failed) = py.detach(|| match noise_seed {
+            None => self.p.ensemble(&t, level),
+            Some(s) => self.p.ensemble_noise(&t, level, s),
+        }).map_err(verr)?;
         let m = b.len();
         Ok((arr(py, b.into_iter().flatten().collect(), &[m, 3])?, failed))
     }

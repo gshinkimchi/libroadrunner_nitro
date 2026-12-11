@@ -200,6 +200,7 @@ it). `sample` needs a fit first, and a fit of the problem as it stands now.
 s = f.sample()            # 4 chains of 10 000 iterations
 print(s)                  # credible intervals and diagnostics
 f.plot_posterior()        # each parameter's posterior, with the fit's interval
+f.plot_posterior_bands(noise=True)   # the data inside the posterior predictive band?
 ```
 
 ## 9. Several experiments
@@ -472,3 +473,27 @@ u2.to_json('posterior.json')
 back = fit.SampleResult.from_json('posterior.json')
 print(back.intervals_linear)
 ```
+
+## 26. Bands from the posterior
+
+The fitted curves simulated at posterior draws (1000 by default, evenly spaced over the sample): the middle 95% of
+them is a credible band, without the linear approximation of recipe 17. With `noise=True` each draw's curve also
+gets a random measurement error, which gives the posterior predictive band, where new measurements are expected:
+about 95% of the data should lie inside it when the model and its error fit.
+
+```python
+b = r.prediction_bands('posterior', sample=s)                  # s of recipe 23
+print(b)
+pp = r.prediction_bands('posterior', sample=s, noise=True)
+r.plot(bands=pp)                             # data, fit and posterior predictive band
+
+# any output of a Problem, in any condition (u: the NUTS run of recipe 25)
+times = np.linspace(0, 30, 61)
+bu = u.prediction_bands(['S1_obs', 'S1 + S2'], times, 'low')   # credible bands
+ppu = u.prediction_bands('S1_obs', times, 'low', noise=True)   # observables only
+print(ppu['S1_obs'][2][-1])                  # upper end at time 30
+```
+
+Without `sample=`, `r.prediction_bands('posterior')` and `r.plot(bands='posterior')` use the last sample kept in
+`r.sample_result`, or sample first and keep it there. Step by step, `ModelFitter.plot_posterior_bands(noise=True)`
+draws the same check after `sample()`.

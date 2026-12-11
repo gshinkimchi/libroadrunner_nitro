@@ -138,7 +138,8 @@ Profiles & \code{fitProfile}, \code{fitGetNumProfiles}, \code{fitGetProfileInfo}
 Bootstrap & \code{fitBootstrap}, \code{fitGetBootstrapReplicates}, \code{fitGetBootstrapIntervals},
   \code{fitFreeBootstrap} \\
 Prediction bands & \code{fitCreatePrediction}, \code{fitGetPredictionValues}, \code{fitGetPredictionBandsLinear},
-  \code{fitGetPredictionBandsEnsemble}, \code{fitFreePrediction} (section~\ref{sec:bands}) \\
+  \code{fitGetPredictionBandsEnsemble}, \code{fitGetPredictionBandsEnsembleNoise}, \code{fitFreePrediction}
+  (sections~\ref{sec:bands} and~\ref{sec:posteriorbands}) \\
 \bottomrule
 \end{tabularx}
 \end{center}
@@ -262,7 +263,8 @@ Function & One row per \ldots, columns \\
 \code{fitGetPredictionValues} & time: the time, then each output \\
 \code{fitGetPredictionBandsLinear} & point (time-major: every output at the first time, then the next): time,
   output index, value, standard deviation, lower, upper \\
-\code{fitGetPredictionBandsEnsemble} & point, in the same order: time, output index, median, lower, upper \\
+\code{fitGetPredictionBandsEnsemble} & point, in the same order: time, output index, median, lower, upper (the
+  same for \code{fitGetPredictionBandsEnsembleNoise}) \\
 \bottomrule
 \end{tabularx}
 \end{center}

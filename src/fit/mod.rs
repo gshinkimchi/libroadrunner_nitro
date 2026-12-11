@@ -357,6 +357,33 @@ mod tests {
         assert!(pr.linear(&theta, &[1.0], 0.95).is_err());
     }
 
+    #[test]
+    fn ensemble_noise_adds_the_measurement_noise() {
+        // identical members: the band is the noise alone, y +/- 1.96 sigma (sigma 0.1, normal), median at y
+        let def = exp_problem();
+        let times = [0.5, 2.0, 8.0];
+        let pts: Vec<PredPoint> = times.iter()
+            .map(|&t| PredPoint { condition: "c".into(), preeq: String::new(), output: "y".into(), time: t }).collect();
+        let pr = Prediction::new(&def, &[], &pts, 1e-11, 1e-14).unwrap();
+        let theta = [4.0, 0.25f64.log10()];
+        let y = pr.values(&theta).unwrap();
+        let members: Vec<f64> = (0..20000).flat_map(|_| theta).collect();
+        let (b, failed) = pr.ensemble_noise(&members, 0.95, 7).unwrap();
+        assert_eq!(failed, 0);
+        for (r, (b, v)) in b.iter().zip(&y).enumerate() {
+            assert!((b[0] - v).abs() < 0.01, "median {r}: {} vs {v}", b[0]);
+            assert!(((b[2] - b[1]) - 2.0 * 1.959964 * 0.1).abs() < 0.02, "width {r}: {}", b[2] - b[1]);
+        }
+        // the same seed gives the same band, whatever the threads; another seed a different one
+        assert_eq!(pr.ensemble_noise(&members, 0.95, 7).unwrap().0, b);
+        assert_ne!(pr.ensemble_noise(&members, 0.95, 8).unwrap().0, b);
+        // a formula output has no noise model
+        let f = Prediction::new(&def, &[], &[PredPoint { condition: "c".into(), preeq: String::new(), output: "2*A".into(), time: 1.0 }],
+                                1e-8, 1e-12).unwrap();
+        assert!(f.ensemble_noise(&theta, 0.95, 1).is_err());
+        assert!(f.ensemble(&theta, 0.95).is_ok());
+    }
+
     /// A prediction of `outs` at `times` for a model with events, every parameter estimated on a linear scale.
     fn event_prediction(ant: &str, params: &[(&str, f64)], outs: &[&str], times: &[f64]) -> Prediction {
         let def = ProblemDef {

@@ -163,14 +163,92 @@ def test_modelfitter_sample_step():
     r = f.fit()
     with pytest.raises(ValueError, match='sample first'):
         f.plot_posterior()
+    with pytest.raises(ValueError, match='sample first'):
+        f.plot_posterior_bands()
     s = f.sample(n=2000, seed=1)
     assert s.ids == ['k1', 'k2', 'sigma'] and not s.flagged
     assert s.median_linear[0] == pytest.approx(r.values['k1'], rel=0.05)
     f.plot_posterior()
     f.plot_posterior(corner=True)
+    f.plot_posterior_bands(draws=200)
+    f.plot_posterior_bands(noise=True, draws=200)
     plt.close('all')
     f.set_error(0.8)  # the problem changed: the last fit is not its fit
     with pytest.raises(ValueError, match='fit again'):
         f.sample()
     f.fit()
     assert f.sample(n=500, seed=1).ids == ['k1', 'k2']
+
+
+def test_posterior_bands_closed_form():
+    # y = a + b t, Gaussian posterior: at time t the output is N(x'm, x'C x), x = (1, t); a new measurement adds
+    # the noise, N(x'm, x'C x + sigma^2)
+    sig = 0.5
+    q, mean, cov = linear_problem(sig)
+    s = q.sample(n=20000, chains=4, start=[[0, 0], [2, 1]], temperatures=1, seed=2)
+    times = np.array([0.0, 2.5, 8.0])
+    b = s.prediction_bands('y', times, 'c', draws=8000)
+    pp = s.prediction_bands('y', times, 'c', draws=8000, noise=True, seed=4)
+    assert b.method == 'posterior' and not b.noise and pp.noise and b.n_members == 8000 and b.n_failed == 0
+    assert 'posterior draws' in repr(b) and 'noise included' in repr(pp)
+    for k, t in enumerate(times):
+        x = np.array([1.0, t])
+        m, sd = x @ mean, np.sqrt(x @ cov @ x)
+        sdp = np.sqrt(sd ** 2 + sig ** 2)
+        assert b.value[k, 0] == pytest.approx(m, abs=0.05 * sd)
+        assert b.lower[k, 0] == pytest.approx(m - 1.96 * sd, abs=0.1 * sd)
+        assert b.upper[k, 0] == pytest.approx(m + 1.96 * sd, abs=0.1 * sd)
+        assert pp.lower[k, 0] == pytest.approx(m - 1.96 * sdp, abs=0.1 * sdp)
+        assert pp.upper[k, 0] == pytest.approx(m + 1.96 * sdp, abs=0.1 * sdp)
+    # the same seed gives the same band; Problem.prediction_bands takes the result or an array of draws
+    np.testing.assert_array_equal(s.prediction_bands('y', times, 'c', draws=8000, noise=True, seed=4).upper, pp.upper)
+    a = q.prediction_bands(None, 'y', times, 'c', method='posterior', ensemble=s.samples[:500])
+    assert a.n_members == 500
+    # errors: noise on a linear band, noise on a formula output, a bootstrap as posterior draws
+    with pytest.raises(ValueError, match='ensemble methods'):
+        q.prediction_bands(mean, 'y', times, 'c', noise=True, cov=cov)
+    with pytest.raises(ValueError, match='formula'):
+        s.prediction_bands('a + b*time', times, 'c', draws=100, noise=True)
+    assert s.prediction_bands('a + b*time', times, 'c', draws=100).value.shape == (3, 1)
+
+
+def test_fit_model_posterior_bands():
+    r = fit.fit_model(FRONT, {'time': T, 'S1': S1}, ['k1', 'k2'])
+    s = r.sample(n=8000, seed=1)  # the error is estimated: sampled as a third parameter
+    b = r.prediction_bands('posterior', sample=s, draws=1000)
+    assert b.method == 'posterior' and b.n_members == 1000 and r.sample_result is None  # a given sample is not kept
+    lin = r.prediction_bands('linear')
+    # a nearly linear problem: the credible band is the linear (Student's t) band, to a fraction of its width
+    w, wl = b.upper - b.lower, lin.upper - lin.lower
+    inner = slice(20, None)  # (at t = 0 both are 0 wide)
+    assert np.all(np.abs(w[inner] - wl[inner]) < 0.2 * wl[inner])
+    # the posterior predictive band holds about 95% of the data (here every point of 10)
+    pp = r.prediction_bands('posterior', sample=s, draws=1000, noise=True)
+    lo, hi = np.interp(T, pp.x, pp.lower[:, 0]), np.interp(T, pp.x, pp.upper[:, 0])
+    assert np.mean((lo <= S1) & (S1 <= hi)) >= 0.9
+    assert np.all(pp.upper - pp.lower >= w - 1e-12)
+    # a sample read back from a file: the sampled problem is rebuilt from the fit
+    back = fit.SampleResult.from_json(s.to_json())
+    np.testing.assert_allclose(r.prediction_bands('posterior', sample=back, draws=1000).upper, b.upper)
+    with pytest.raises(ValueError, match='loaded from a file'):
+        back.prediction_bands('S1', T, 'data')
+    # this fit's sample is of another problem than r.problem (the error is a parameter there)
+    with pytest.raises(ValueError, match='another problem'):
+        r.problem.prediction_bands(r.result.best, 'S1', T, 'data', method='posterior', ensemble=s)
+    with pytest.raises(ValueError, match='ensemble methods'):
+        r.prediction_bands('linear', noise=True)
+    # with the error given, bootstrap bands can take the noise too
+    g = fit.fit_model(FRONT, {'time': T, 'S1': S1}, ['k1', 'k2'], sigma=0.8)
+    gb, gn = g.prediction_bands('bootstrap', n_bootstrap=200), g.prediction_bands('bootstrap', n_bootstrap=200, noise=True)
+    assert gn.noise and np.all(gn.upper[inner] > gb.upper[inner])
+
+
+def test_fit_model_plot_posterior_bands():
+    mpl = pytest.importorskip('matplotlib')
+    mpl.use('Agg')
+    import matplotlib.pyplot as plt
+    r = fit.fit_model(FRONT, {'time': T, 'S1': S1}, ['k1', 'k2'])
+    r.sample_result = r.sample(n=1000, chains=2, seed=1)  # used by method 'posterior' when no sample is given
+    r.plot(bands='posterior')
+    r.plot(bands='posterior', noise=True)
+    plt.close('all')

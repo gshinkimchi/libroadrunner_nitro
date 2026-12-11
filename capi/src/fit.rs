@@ -624,6 +624,21 @@ pub unsafe extern "C" fn fitGetPredictionBandsEnsemble(h: FitPredictionHandle, t
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn fitGetPredictionBandsEnsembleNoise(h: FitPredictionHandle, thetas: *const f64, members: c_int, n: c_int,
+                                                            level: f64, seed: u64, numFailed: *mut c_int) -> *mut RRDoubleMatrix {
+    run(null_mut(), || {
+        let h = pred(h)?;
+        if n as usize != h.p.n_free() { return Err(format!("expected {} parameter values per member, got {n}", h.p.n_free())); }
+        let t = doubles(thetas, members.saturating_mul(n))?;
+        let (b, failed) = h.p.ensemble_noise(&t, level, seed)?;
+        if !numFailed.is_null() { *numFailed = failed as c_int; }
+        let data: Vec<f64> = b.iter().enumerate()
+            .flat_map(|(k, r)| [h.times[k / h.nout], (k % h.nout) as f64, r[0], r[1], r[2]]).collect();
+        Ok(matrix(b.len(), 5, &data))
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn fitFreePrediction(h: FitPredictionHandle) -> bool {
     run(false, || { if !h.is_null() { drop(Box::from_raw(h as *mut Pred)); } Ok(true) })
 }
