@@ -48,21 +48,35 @@ def timed(f, reps):
     return statistics.median(ts)
 
 
-class Budget:
-    """A progress callback that stops a run after `budget` wall seconds and remembers how far it got."""
+T0 = time.time()
 
-    def __init__(self, budget):
-        self.t0, self.budget, self.done = time.time(), budget, 0
+
+def mark(msg):
+    """A timestamped line on stderr: the parent keeps the last lines of a problem that times out, so a hang shows
+    the phase it was in."""
+    print(f'[{time.time() - T0:8.0f} s] {msg}', file=sys.stderr, flush=True)
+
+
+class Budget:
+    """A progress callback that stops a run after `budget` wall seconds and remembers how far it got (logged at most
+    once a minute)."""
+
+    def __init__(self, budget, what=''):
+        self.t0, self.budget, self.done, self.what, self.logged = time.time(), budget, 0, what, time.time()
 
     def __call__(self, done, total, acc=None):
         self.done = done
+        if self.what and time.time() - self.logged >= 60:
+            self.logged = time.time()
+            mark(f'{self.what}: {done} of {total}')
         return time.time() - self.t0 > self.budget
 
 
 def short_run(p, start, method, threads, budget):
     """A short sampling run from the fit; its measured cost and mixing, and the projection of a converged run."""
     t0 = time.time()
-    cb = Budget(budget)
+    mark(f'{method}: start')
+    cb = Budget(budget, method)
     kw = dict(chains=CHAINS, start=start, seed=1, threads=threads, callback=cb)
     try:
         with warnings.catch_warnings():
@@ -79,6 +93,7 @@ def short_run(p, start, method, threads, budget):
         return dict(method=method, wall_s=wall, cancelled=True, note='warm-up not finished within the budget',
                     warmup_done=cb.done, s_per_iteration=wall / max(cb.done, 1), lower_bound=True)
     wall = time.time() - t0
+    mark(f'{method}: done in {wall:.0f} s')
     out = dict(method=method, wall_s=wall, cancelled=s.cancelled, evaluations=s.evaluations)
     # iterations run per chain: recorded ones (Metropolis: all, burn-in included; NUTS: draws after warm-up) plus,
     # for NUTS, the warm-up
@@ -118,6 +133,7 @@ def one(path, name, threads, budget, starts, fit_budget):
     from roadrunner_nitro import fit
     row = dict(problem=name)
     t = time.time()
+    mark(f'{name}: load')
     try:
         p = fit.Problem.from_petab(os.path.join(path, name, 'v1', 'problem.yaml'))
     except Exception as e:  # noqa: BLE001 - recorded, not raised: the table lists why a problem is left out
@@ -126,14 +142,17 @@ def one(path, name, threads, budget, starts, fit_budget):
     x0 = np.clip(np.asarray(p.nominal, dtype=float), *p.bounds)
     row.update(loaded=True, load_s=time.time() - t, n_free=len(p.free_ids), n_meas=len(p.measurement_table()),
                least_squares=bool(p.least_squares))
+    mark('objective and gradient timing')
     row['t_objective_s'] = timed(lambda: p.objective(x0), 5)
     row['t_gradient_s'] = timed(lambda: p.gradient(x0), 3)
+    mark(f'fit ({starts} starts)')
     t = time.time()
-    fb = Budget(fit_budget)
+    fb = Budget(fit_budget, 'fit')
     f = p.fit(n_starts=starts, seed=1, threads=threads, x0=x0, callback=lambda *a: fb(0, 0),
               on_eval=lambda *a: fb(0, 0))
     row.update(fit_s=time.time() - t, best=float(f.value[0]), n_at_best=int(f.n_at_best()),
                fit_stopped=bool(time.time() - t > fit_budget))
+    mark(f'fit done in {row["fit_s"]:.0f} s, best {row["best"]:.6g}')
     runs = {}
     for method in ('metropolis', 'nuts'):
         try:
@@ -183,8 +202,9 @@ def main():
                                 capture_output=True, text=True, timeout=a.timeout)
             line = [ln for ln in cp.stdout.splitlines() if ln.startswith('ROW ')]
             row = json.loads(line[-1][4:]) if line else dict(problem=n, error=(cp.stderr or 'no output')[-300:])
-        except subprocess.TimeoutExpired:
-            row = dict(problem=n, error=f'timeout after {a.timeout:.0f} s')
+        except subprocess.TimeoutExpired as e:
+            err = e.stderr.decode(errors='replace') if isinstance(e.stderr, bytes) else (e.stderr or '')
+            row = dict(problem=n, error=f'timeout after {a.timeout:.0f} s', last_log=err.splitlines()[-15:])
         row['wall_s'] = time.time() - t
         res['problems'].append(row)
         with open(a.out, 'w') as fh:
