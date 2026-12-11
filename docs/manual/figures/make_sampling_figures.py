@@ -1,6 +1,7 @@
 """Make the figures and printouts of the manual's chapter on Bayesian sampling (chapters/sampling.tex).
 
     python docs/manual/figures/make_sampling_figures.py [path/to/Boehm_JProteomeRes2014/problem.yaml]
+    python docs/manual/figures/make_sampling_figures.py --pypesto path/to/sample_vs_pypesto/results.json
 
 Kept apart from make_figures.py because the Boehm runs take minutes. Writes the PDFs beside this script and prints
 every output quoted in the chapter, with timings (10 threads). Without the Boehm path only the first example runs.
@@ -122,7 +123,34 @@ def boehm(path):
     save('sample_trace', (7, 3.6))
 
 
+def pypesto(path):
+    """Boehm: the marginals of roadrunner_nitro's sampler and pyPESTO's adaptive parallel tempering on the same
+    objective, from the results of benchmarks/sample_vs_pypesto.py (2000 saved draws of each)."""
+    import json
+    d = json.load(open(path))
+    a, b = np.asarray(d['draws']['ours']), np.asarray(d['draws']['pypesto'])
+    ids = d['ids']
+    fig, axes = plt.subplots(3, 3)
+    for k, ax in enumerate(axes.ravel()):
+        lo, hi = np.quantile(np.concatenate([a[:, k], b[:, k]]), [0.001, 0.999])  # a few far draws would squeeze the axis
+        bins = np.linspace(lo, hi, 40)
+        ax.hist(a[:, k], bins=bins, density=True, color='C0', alpha=0.5, label='roadrunner_nitro')
+        ax.hist(b[:, k], bins=bins, density=True, histtype='step', color='C3', lw=1.3, label='pyPESTO')
+        ax.set_xlabel(f'{ids[k]} (log10)', fontsize=8)
+        ax.tick_params(labelsize=7)
+        ax.set_yticks([])
+    axes[0, 0].legend(fontsize=7)
+    for r in d['params']:
+        print(f"{r['id']:22s} mean {r['mean'][0]:8.4f} {r['mean'][1]:8.4f}  sd {r['sd'][0]:.4f} {r['sd'][1]:.4f}  "
+              f"ESS {r['ess'][0]:.0f} {r['ess'][1]:.0f}  max|z| {r['max_abs_z']:.2f}  KS {r['ks']:.3f}")
+    print('passed' if d['passed'] else 'FAILED', d['max_abs_z'])
+    save('sample_pypesto', (9, 7))
+
+
 if __name__ == '__main__':
+    if len(sys.argv) > 2 and sys.argv[1] == '--pypesto':
+        pypesto(sys.argv[2])
+        sys.exit()
     first()
     if len(sys.argv) > 1:
         boehm(sys.argv[1])

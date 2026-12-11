@@ -1,0 +1,30 @@
+fit: best 138.222143 (2 s)
+roadrunner_nitro: 175 s, burn-in 4219, max R-hat 1.0008
+Initializing betas with "near-exponential decay".
+Initializing parallel chains with a combination of the starting point and prior samples with weight: 0.9.
+Initializing betas with "near-exponential decay".
+Initializing parallel chains with a combination of the starting point and prior samples with weight: 0.9.
+Initializing betas with "near-exponential decay".
+Initializing parallel chains with a combination of the starting point and prior samples with weight: 0.9.
+Initializing betas with "near-exponential decay".
+Initializing parallel chains with a combination of the starting point and prior samples with weight: 0.9.
+Elapsed time: 3329.796875
+Elapsed time: 3339.65625
+Elapsed time: 3343.484375
+Elapsed time: 3348.078125
+Geweke burn-in index: 0
+Geweke burn-in index: 0
+Geweke burn-in index: 0
+Geweke burn-in index: 50000
+pyPESTO: 3486 s wall for 4 runs in parallel; burn-in [0, 50000, 0, 0] (not found: [False, False, False, False]); ['3365', '3369', '3359', '3351'] s each
+parameter                 mean (ours / pyPESTO)                 sd  ESS ours/pyPESTO  max |z|  KS
+Epo_degradation_BaF3       -1.5605      -1.5613    0.0859   0.0848    12308   53439     5.04  0.011
+k_exp_hetero               -4.1822      -4.1896    0.5526   0.5289    15771   96073     7.44  0.015
+k_exp_homo                 -2.2149      -2.2142    0.1910   0.1744    23464   62225     6.03  0.014
+k_imp_hetero               -1.7887      -1.7888    0.0632   0.0614    12960   68263     5.06  0.010
+k_imp_homo                  2.7709       2.7667    1.3263   1.2909    12521   89185     4.19  0.014
+k_phos                      4.2070       4.2066    0.0479   0.0462    13915   77709     6.10  0.012
+sd_pSTAT5A_rel              0.6396       0.6376    0.0952   0.0924    12645   66492     4.57  0.013
+sd_pSTAT5B_rel              0.8487       0.8463    0.0846   0.0834    12229   47234     5.35  0.019
+sd_rSTAT5A_rel              0.5247       0.5234    0.0835   0.0822    12667   59185     3.85  0.015
+gate: every quantile within 4 Monte Carlo standard errors: FAIL (largest 7.44)

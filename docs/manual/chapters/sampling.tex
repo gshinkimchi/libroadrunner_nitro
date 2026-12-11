@@ -223,12 +223,17 @@ printout. \textbf{Do not use the summary of a flagged parameter.} The remedies, 
 (section~\ref{sec:continue}); try NUTS (section~\ref{sec:nuts}); look at the trace and the profile, since a
 parameter that cannot be estimated from the data may never converge in a reasonable time (section~\ref{sec:sloppy}).
 
-\paragraph{Burn-in.} The first part of each chain, before it settled, is dropped. By default the point is found by
-Geweke's test, as in pyPESTO: from successive starts (0, 5\%, \ldots, 95\% of the chain) the first where the mean
-of the next 10\% agrees with the mean of the last half, for every parameter. \code{s.burn\_in} is the number of
-iterations dropped. If no start passes, half of each chain is dropped and \code{s.burn\_in\_failed} is true: a sign
-the run is too short. Started at the optimum, a well-behaved problem usually needs none. \code{burn\_in=1000} fixes
-it.
+\paragraph{Burn-in.} The first part of each chain, before it settled, is dropped. By default the point is the later
+of two. The first is found by Geweke's test, as in pyPESTO: from successive starts (0, 5\%, \ldots, 95\% of the
+chain) the first where the mean of the next 10\% agrees with the mean of the last half, for every parameter. The
+second is the iteration by which every chain has reached the bulk of the posterior: each chain's log posterior must
+first rise to the median log posterior of the second halves of all the chains. The second rule is needed because
+the chains start at the fit's best distinct optima, and a chain started at a poorer one can take thousands of
+iterations to leave it; inside Geweke's first window such a stretch raises the window's variance as much as its
+mean, and the test misses it (section~\ref{sec:sampleboehm}). A chain started at the best fit reaches the bulk at
+once. \code{s.burn\_in} is the number of iterations dropped. If no Geweke start passes, or a chain reaches the bulk
+only in the last quarter of the run, half of each chain is dropped and \code{s.burn\_in\_failed} is true: a sign the
+run is too short. \code{burn\_in=1000} fixes the number instead.
 
 \paragraph{Acceptance.} The fraction of proposed steps accepted, per chain. Adaptive Metropolis tunes it toward
 0.234, the optimum for random-walk proposals \citep{gelman1996}; NUTS toward 0.8. A chain far from that (say below
@@ -449,31 +454,30 @@ The Laplace approximation already shows the problem's shape. Seven intervals are
 section~\ref{sec:intervals}. \code{k\_imp\_homo} is poorly determined: its profile is open above. \code{k\_exp\_hetero}
 sits at its lower bound, where a Gaussian is a poor description; its profile is open below.
 
-\paragraph{Adaptive Metropolis.} 100\,000 iterations of 4 chains of 6 temperatures took 100 s on 10 cores:
+\paragraph{Adaptive Metropolis.} 100\,000 iterations of 4 chains of 6 temperatures took 72 s on 10 cores:
 
 \begin{lstlisting}[language=Python]
 s = p.sample(n=100000, start=r, seed=1)
 print(s)
 \end{lstlisting}
 \begin{lstlisting}[style=outwider]
-<fit.SampleResult: 4 chains x 100000 draws after burn-in 0, 95% equal-tailed credible intervals, 1527098 evaluations>
-  Epo_degradation_BaF3  median 0.0276258  [0.0187939, 0.0403846]  R-hat 1.003  ESS 2908
-  k_exp_hetero          median 5.87193e-05  [1.08284e-05, 0.000994868]  R-hat 1.003  ESS 2001
-  k_exp_homo            median 0.00620704  [0.00285425, 0.0156766]  R-hat 1.004  ESS 812  (not converged: run longer)
-  k_imp_hetero          median 0.0162217  [0.0123224, 0.0217412]  R-hat 1.002  ESS 2720
-  k_imp_homo            median 628.87  [1.53015, 76671.4]  R-hat 1.002  ESS 878  (not converged: run longer)
-  k_phos                median 16010.4  [12319.9, 20190.3]  R-hat 1.004  ESS 665  (not converged: run longer)
-  sd_pSTAT5A_rel        median 4.29312  [2.92265, 7.03867]  R-hat 1.002  ESS 2453
-  sd_pSTAT5B_rel        median 6.95254  [4.94703, 10.4687]  R-hat 1.001  ESS 2241
-  sd_rSTAT5A_rel        median 3.34325  [2.40021, 5.35009]  R-hat 1.005  ESS 897
+<fit.SampleResult: 4 chains x 95456 draws after burn-in 4544, 95% equal-tailed credible intervals, 1527098 evaluations>
+  Epo_degradation_BaF3  median 0.0275595  [0.018872, 0.040409]  R-hat 1.002  ESS 3076
+  k_exp_hetero          median 5.7033e-05  [1.08408e-05, 0.000857784]  R-hat 1.001  ESS 5768
+  k_exp_homo            median 0.00614459  [0.00285021, 0.0123724]  R-hat 1.000  ESS 7448
+  k_imp_hetero          median 0.0161831  [0.0123026, 0.0216153]  R-hat 1.002  ESS 3247
+  k_imp_homo            median 699.981  [2.7486, 77133]  R-hat 1.002  ESS 3186
+  k_phos                median 16059.7  [13107.9, 20221.6]  R-hat 1.000  ESS 2964
+  sd_pSTAT5A_rel        median 4.28721  [2.9225, 6.9244]  R-hat 1.001  ESS 2754
+  sd_pSTAT5B_rel        median 6.98031  [4.95448, 10.4714]  R-hat 1.001  ESS 2532
+  sd_rSTAT5A_rel        median 3.32401  [2.39508, 5.08233]  R-hat 1.002  ESS 3335
   sampler metropolis; acceptance 0.22, 0.22, 0.23, 0.23
   poorly determined by the data: k_imp_homo (their posterior follows the bounds)
 \end{lstlisting}
 
-R-hat is below 1.01 everywhere, but three parameters are flagged although their printed ESS (the bulk one) is in the
-hundreds: their tail ESS, \code{s.ess\_tail}, is below 100 per chain, so the ends of their intervals are not yet
-reliable. Continuing the run (\code{s.continue\_}) is the remedy. The posterior of \code{k\_imp\_homo} runs from about 1.5 to
-the upper bound, as its profile does (figure~\ref{fig:sampleboehm}).
+R-hat is below 1.01 everywhere, every effective sample size is in the thousands, and nothing is flagged. The first
+4544 iterations of each chain were dropped as burn-in (the trace, below, shows why). The posterior of
+\code{k\_imp\_homo} runs from about 2.7 to the upper bound, as its profile does (figure~\ref{fig:sampleboehm}).
 
 \begin{figure}[ht]
 \centering
@@ -490,11 +494,13 @@ posterior averages over the other parameters, where the profile takes the best o
 optima within 10 log-likelihood units of the best (objectives 138.2, 145.8 and 147.5), and the four chains started
 at its four best distinct points: one at the best optimum, three at the other two, where \code{k\_imp\_homo}
 $\approx 0.02$ and \code{k\_phos} is lower. Those three spend their first few thousand iterations there before they
-reach the main region. That region is
-part of the posterior, a small one: the chains come back to it now and then later on, which is the small bump at
-the left of the \code{k\_imp\_homo} histogram. Geweke's test drops no burn-in, because those first iterations are
-a small part of a long run. For a short run, check the trace, and set \code{burn\_in} if the start is still
-visible.
+reach the main region. Geweke's test alone does not see this: inside its first window, the stretch at the poorer
+optimum raises the window's variance as much as its mean. An earlier version relied on Geweke's test alone, kept
+those iterations, and its Boehm sample had a spurious bump at the low end of \code{k\_imp\_homo} (the lower end of
+its credible interval was 1.5 instead of 2.7), a \code{k\_exp\_homo} standard deviation four times too large, and
+three parameters flagged. The comparison with pyPESTO and NUTS found it (section~\ref{sec:samplevalid}). The burn-in
+now also waits until every chain has reached the bulk of the posterior (section~\ref{sec:diagnostics}): here 4544
+iterations, the shaded part of the trace.
 
 \begin{figure}[ht]
 \centering
@@ -502,11 +508,11 @@ visible.
 \caption{\code{s.plot\_trace(['k\_imp\_homo', 'k\_phos'])}: the four chains (colours) over 100\,000 iterations.
 \code{k\_imp\_homo} moves over its whole range from the upper bound down to about 1 (log10 0), the region the data
 cannot narrow; \code{k\_phos} stays in a band. The first few thousand iterations of three chains are near the fit's
-second and third optima.}
+second and third optima; the shading is the burn-in, which drops them.}
 \label{fig:sampletrace}
 \end{figure}
 
-\paragraph{NUTS.} 1000 warm-up iterations and 1000 draws per chain took 150 s:
+\paragraph{NUTS.} 1000 warm-up iterations and 1000 draws per chain took 141 s:
 
 \begin{lstlisting}[language=Python]
 u = p.sample(method='nuts', start=r, seed=1)
@@ -528,12 +534,12 @@ print(u)
   poorly determined by the data: k_imp_homo (their posterior follows the bounds)
 \end{lstlisting}
 
-Nothing is flagged and there are no divergences. The medians and intervals agree with adaptive Metropolis, except at
-the ends of the intervals Metropolis flagged: the upper end of \code{k\_exp\_homo} is 0.0124 here against 0.0157
-there, and the profile's is 0.0119. NUTS used 55\,842 gradient evaluations, about 14 per draw, against 1.5 million
-objective evaluations for Metropolis. A gradient costs more than an objective (it needs the sensitivities), so the
-run takes longer than its evaluation count suggests. On this problem it is still the better of the two: every parameter
-converged in 150 s, where Metropolis had three flagged after 100 s.
+Nothing is flagged and there are no divergences. The medians and intervals agree with adaptive Metropolis: the upper
+end of \code{k\_exp\_homo}, for example, is 0.0124 in both, and the profile's is 0.0119. NUTS used 55\,842 gradient
+evaluations, about 14 per draw, against 1.5 million objective evaluations for Metropolis. A gradient costs more than
+an objective (it needs the sensitivities), so the run takes longer than its evaluation count suggests: 141 s against
+72 s. On this problem the two are equally good; NUTS gets its effective samples from far fewer, far less correlated
+draws.
 
 \paragraph{Times.} On this problem and 10 cores:
 
@@ -544,11 +550,86 @@ Step & Time & Evaluations \\
 \midrule
 Multistart fit, 50 starts & 2 s & \\
 Profiles, all 9 parameters & 2.4 s & \\
-Adaptive Metropolis, 100\,000 iterations & 100 s & 1.5 million objectives \\
-NUTS, 1000 + 1000 & 150 s & 55\,842 gradients \\
+Adaptive Metropolis, 100\,000 iterations & 72 s & 1.5 million objectives \\
+NUTS, 1000 + 1000 & 141 s & 55\,842 gradients \\
 \bottomrule
 \end{tabular}
 \end{center}
+
+\section{Checked against pyPESTO and NUTS}
+\label{sec:samplevalid}
+
+A sampler is checked first where the answer is known: on a model linear in its parameters with Gaussian noise and
+Gaussian priors, whose posterior is Gaussian in closed form, the sample's means, standard deviations and tail
+probabilities match the exact ones to within Monte Carlo error, with tempering and without, and 95\% credible
+intervals hold the true parameters in 94.8\% of 1000 simulated data sets. A real problem has no closed form, so the
+next check is agreement with an established sampler: pyPESTO's adaptive parallel tempering
+\citep{ballnus2017}, the field's standard, on the Boehm problem of section~\ref{sec:sampleboehm}.
+
+\paragraph{The same posterior by construction.} pyPESTO sampled roadrunner\_nitro's own objective, wrapped as a
+pyPESTO objective, within the same bounds on the same scales; Boehm has no priors. Any difference is therefore a
+difference of the samplers, not of the simulators (pyPESTO's usual simulator, AMICI, is compared with
+roadrunner\_nitro separately: \code{benchmarks/petab\_gate.py} checks every simulation and log-likelihood of the
+PEtab collection against AMICI's). roadrunner\_nitro ran 4 chains of 200\,000 iterations at 6
+temperatures (175 s); pyPESTO ran 4 independent runs of 1\,000\,000 iterations, also at 6 temperatures (56 minutes
+each, on Theo, a second computer). A third sampler, NUTS (section~\ref{sec:nuts}), which shares nothing with the
+other two but the objective, ran 4 chains of 10\,000 draws (R-hat 1.0004, effective sample size at least 14\,000)
+as a referee. The script is \code{benchmarks/sample\_vs\_pypesto.py}; the results are in \code{benchmarks/results}.
+
+\begin{center}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{lrrrrrrrrr}
+\toprule
+ & \multicolumn{3}{c}{median} & \multicolumn{3}{c}{standard deviation} & \multicolumn{3}{c}{97.5\% quantile} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}
+Parameter (log10) & ours & pyPESTO & NUTS & ours & pyPESTO & NUTS & ours & pyPESTO & NUTS \\
+\midrule
+\code{Epo\_degradation\_BaF3} & -1.561 & -1.561 & -1.561 & 0.086 & 0.085 & 0.086 & -1.391 & -1.399 & -1.393 \\
+\code{k\_exp\_hetero} & -4.250 & -4.246 & -4.255 & 0.553 & 0.529 & 0.540 & -3.050 & -3.102 & -3.037 \\
+\code{k\_exp\_homo} & -2.213 & -2.211 & -2.212 & 0.191 & 0.174 & 0.166 & -1.907 & -1.919 & -1.905 \\
+\code{k\_imp\_hetero} & -1.789 & -1.790 & -1.789 & 0.063 & 0.061 & 0.063 & -1.665 & -1.669 & -1.664 \\
+\code{k\_imp\_homo} & 2.805 & 2.792 & 2.777 & 1.326 & 1.291 & 1.315 & 4.895 & 4.886 & 4.884 \\
+\code{k\_phos} & 4.206 & 4.206 & 4.206 & 0.048 & 0.046 & 0.048 & 4.305 & 4.299 & 4.304 \\
+\code{sd\_pSTAT5A\_rel} & 0.636 & 0.634 & 0.636 & 0.095 & 0.092 & 0.095 & 0.839 & 0.829 & 0.839 \\
+\code{sd\_pSTAT5B\_rel} & 0.844 & 0.842 & 0.844 & 0.085 & 0.083 & 0.084 & 1.028 & 1.017 & 1.025 \\
+\code{sd\_rSTAT5A\_rel} & 0.519 & 0.519 & 0.522 & 0.083 & 0.082 & 0.085 & 0.702 & 0.694 & 0.705 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.9\textwidth]{sample_pypesto}
+\caption{The Boehm posterior from roadrunner\_nitro's sampler (filled) and pyPESTO's (outline), the same objective:
+each parameter's marginal on its log10 scale.}
+\label{fig:samplepypesto}
+\end{figure}
+
+\paragraph{What agrees.} The medians agree to the third decimal, and the marginals have the same shape: the largest
+Kolmogorov--Smirnov distance between them is 0.019 (figure~\ref{fig:samplepypesto}).
+
+\paragraph{A defect found.} The first comparison did not agree. roadrunner\_nitro's sample had tails that were too
+heavy: a standard deviation of \code{k\_exp\_homo} of 0.65 against 0.17, and the lower end of \code{k\_imp\_homo}'s
+interval at 1.5 against 2.7. NUTS sided with pyPESTO, and a closer look found the cause: the start transient of the
+chains that began at a poorer optimum, which Geweke's test does not see (section~\ref{sec:sampleboehm}). The
+automatic burn-in now also waits until every chain has reached the bulk of the posterior
+(section~\ref{sec:diagnostics}). This is what the comparison is for.
+
+\paragraph{What still differs, and why.} pyPESTO's marginals are about 3\% narrower in every parameter (the
+standard deviations above), so its tail quantiles sit a little inside the others. In units of Monte Carlo error that
+is still significant (up to 7 standard errors), so the comparison does not pass to the letter. Three things say the
+difference is pyPESTO's, not ours. NUTS agrees with roadrunner\_nitro's sampler, to 0.005 in every quantile. On the
+closed-form Gaussian both samplers are exact, so neither is wrong in general. And pyPESTO's spread is still growing
+at the end of its runs: in successive tenths of a run of 300\,000 iterations, its standard deviations rise from
+about 0.9 of NUTS's towards 1. Its adaptive Metropolis is still learning the long, curved directions of this
+posterior, and its error estimate, which assumes the run has settled, is too small. Run long enough, it heads to the
+same answer.
+
+\paragraph{Unresolved.} The standard deviations of \code{k\_exp\_homo} and \code{k\_exp\_hetero} are a little larger
+in roadrunner\_nitro's sample (0.191 and 0.553) than in NUTS's (0.166 and 0.540). About 1 draw in 2000 is far out
+in a long, nearly flat valley towards a bound, reached through the tempered chains. It may be posterior mass that
+only tempering finds, or an artefact; it moves no quantile.
 
 \section{Parameters that cannot be estimated}
 \label{sec:sloppy}
@@ -673,7 +754,7 @@ Option & Default & Meaning \\
 \code{warmup} & 1000 & NUTS: tuning iterations, not recorded \\
 \code{target\_accept} & 0.8 & NUTS: acceptance the step size is tuned toward \\
 \code{max\_depth} & 10 & NUTS: at most $2^{\text{max\_depth}}$ steps per draw \\
-\code{burn\_in} & \code{'auto'} & Geweke's test, or a number of iterations \\
+\code{burn\_in} & \code{'auto'} & Geweke's test and every chain in the bulk, or a number of iterations \\
 \code{thin} & 1 & keep every \code{thin}-th iteration \\
 \code{level}, \code{hpd} & 0.95, \code{False} & credible level; highest-density intervals \\
 \code{seed}, \code{threads} & 0, 0 & random seed; threads (0: all cores) \\
