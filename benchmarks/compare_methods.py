@@ -155,7 +155,8 @@ def main():
     PROGRESS_EVERY = a.progress_every
     from roadrunner_nitro import __version__
     res = json.load(open(a.out)) if os.path.exists(a.out) else dict(
-        meta=dict(threads=a.threads, chunk=CHUNK, mcmc_limit_h=MCMC_LIMIT_S / 3600, nitro=__version__,
+        meta=dict(host=__import__('socket').gethostname(), threads=a.threads, chunk=CHUNK,
+                  mcmc_limit_h=MCMC_LIMIT_S / 3600, nitro=__version__,
                   started=time.strftime('%Y-%m-%d %H:%M')), problems=[])
     res['problems'] = [r for r in res['problems'] if r.get('done')]  # an unfinished problem is run again
     done = {r['problem'] for r in res['problems']}
