@@ -1,0 +1,26 @@
+21:38:44 [       0 s] Perelson_Science1996: 3 parameters, 16 measurements; fit (50 starts)
+21:38:45 [       1 s]   fit 0.2 s, best 222.280769
+21:38:45 [       1 s]   profiles 0.1 s
+21:38:45 [       1 s]   bootstrap 0.7 s (946 replicates)
+21:38:47 [       2 s]   metropolis 10000 iterations, 1 s: max R-hat 1.0016, flagged 0
+21:38:47 [       2 s]   metropolis converged after 10000 iterations, 1 s
+21:38:47 [       2 s] SalazarCavazos_MBoC2020: 6 parameters, 18 measurements; fit (50 starts)
+21:40:57 [     132 s]   fit 130.0 s, best 366.861604
+21:42:09 [     205 s]   profiles 72.2 s
+22:25:00 [    2776 s]   bootstrap 2571.6 s (991 replicates)
+22:27:12 [    2908 s]   metropolis 10000 iterations, 132 s: max R-hat 3.6048, flagged 6
+22:48:16 [    4172 s]   metropolis 100000 iterations, 1396 s: max R-hat 1.6112, min ESS 11, flagged 6
+23:18:32 [    5988 s]   metropolis 200000 iterations, 3212 s: max R-hat 1.8084, min ESS 6, flagged 6
+23:52:55 [    8051 s]   metropolis 300000 iterations, 5275 s: max R-hat 1.3269, min ESS 10, flagged 4
+00:27:17 [   10113 s]   metropolis 400000 iterations, 7337 s: max R-hat 1.0189, min ESS 391, flagged 3
+01:01:31 [   12167 s]   metropolis 500000 iterations, 9390 s: max R-hat 1.0167, min ESS 490, flagged 3
+01:04:56 [   12372 s]   metropolis 510000 iterations, 9596 s: max R-hat 1.0080, min ESS 787, flagged 0
+01:04:56 [   12372 s]   metropolis converged after 510000 iterations, 9596 s
+01:04:56 [   12372 s] Bertozzi_PNAS2020: 8 parameters, 22 measurements; fit (50 starts)
+01:04:57 [   12373 s]   fit 0.5 s, best 158.864268
+01:04:57 [   12373 s]   profiles 0.4 s
+01:05:05 [   12381 s]   bootstrap 7.5 s (865 replicates)
+01:05:05 [   12381 s]   metropolis 10000 iterations, 1 s: max R-hat 1.0916, flagged 8
+01:05:08 [   12384 s]   metropolis 30000 iterations, 3 s: max R-hat 1.0098, min ESS 613, flagged 0
+01:05:08 [   12384 s]   metropolis converged after 30000 iterations, 3 s
+01:05:08 [   12384 s] all done
