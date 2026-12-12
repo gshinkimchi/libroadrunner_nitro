@@ -610,7 +610,10 @@ fn ess_of(chains: &[Vec<f64>]) -> f64 {
     let (m, n) = (chains.len(), chains[0].len());
     if n < 4 { return (m * n) as f64; }
     let means: Vec<f64> = chains.iter().map(|c| c.iter().sum::<f64>() / n as f64).collect();
-    let acov = |c: usize, t: usize| (0..n - t).map(|i| (chains[c][i] - means[c]) * (chains[c][i + t] - means[c])).sum::<f64>() / n as f64;
+    // every lag's autocovariance at once by FFT, O(n log n): computed lag by lag (O(n) each) the sum below ran to
+    // thousands of lags on a slowly mixing chain, O(n^2), and the summary after a run took hours (Alkan)
+    let ac: Vec<Vec<f64>> = chains.iter().zip(&means).map(|(c, &mu)| autocov(c, mu)).collect();
+    let acov = |c: usize, t: usize| ac[c][t];
     let var0: Vec<f64> = (0..m).map(|c| acov(c, 0)).collect();
     let w = var0.iter().sum::<f64>() / m as f64 * n as f64 / (n as f64 - 1.0);
     let gm = means.iter().sum::<f64>() / m as f64;
@@ -631,6 +634,50 @@ fn ess_of(chains: &[Vec<f64>]) -> f64 {
     }
     let tau = (-1.0 + 2.0 * sum).max(1.0 / s.log10().max(1.0));
     (s / tau).min(s * s.log10().max(1.0))
+}
+
+/// Autocovariance of x about mu at every lag t = 0..n-1: sum_{i < n-t} (x_i - mu)(x_{i+t} - mu) / n, by FFT (zero-
+/// padded to at least 2n, so the correlation is linear, not circular).
+fn autocov(x: &[f64], mu: f64) -> Vec<f64> {
+    let n = x.len();
+    let size = (2 * n).next_power_of_two();
+    let mut re: Vec<f64> = x.iter().map(|v| v - mu).chain(std::iter::repeat(0.0)).take(size).collect();
+    let mut im = vec![0.0; size];
+    fft(&mut re, &mut im, false);
+    for k in 0..size { re[k] = re[k] * re[k] + im[k] * im[k]; im[k] = 0.0; }
+    fft(&mut re, &mut im, true);
+    re.truncate(n);
+    for v in &mut re { *v /= n as f64; }
+    re
+}
+
+/// In-place iterative radix-2 FFT (len a power of two); inverse: conjugate exponent and divide by len.
+fn fft(re: &mut [f64], im: &mut [f64], inverse: bool) {
+    let n = re.len();
+    let mut j = 0;
+    for i in 1..n {
+        let mut bit = n >> 1;
+        while j & bit != 0 { j ^= bit; bit >>= 1; }
+        j |= bit;
+        if i < j { re.swap(i, j); im.swap(i, j); }
+    }
+    let mut len = 2;
+    while len <= n {
+        let ang = 2.0 * std::f64::consts::PI / len as f64 * if inverse { 1.0 } else { -1.0 };
+        let (wr, wi) = (ang.cos(), ang.sin());
+        for start in (0..n).step_by(len) {
+            let (mut cr, mut ci) = (1.0, 0.0);
+            for k in 0..len / 2 {
+                let (a, b) = (start + k, start + k + len / 2);
+                let (tr, ti) = (re[b] * cr - im[b] * ci, re[b] * ci + im[b] * cr);
+                re[b] = re[a] - tr; im[b] = im[a] - ti;
+                re[a] += tr; im[a] += ti;
+                (cr, ci) = (cr * wr - ci * wi, cr * wi + ci * wr);
+            }
+        }
+        len <<= 1;
+    }
+    if inverse { for k in 0..n { re[k] /= n as f64; im[k] /= n as f64; } }
 }
 
 #[cfg(test)]
@@ -654,6 +701,47 @@ mod tests {
         }).unwrap()
     }
     fn normal_prior(m: f64, s: f64) -> Option<Prior> { Some(Prior { kind: PriorKind::Normal, a: m, b: s, ln_z: 0.0 }) }
+
+    /// The ESS by FFT autocovariance equals the lag-by-lag formula it replaced, and a slowly mixing chain (whose sum
+    /// runs to thousands of lags) is summarised in well under a second.
+    #[test]
+    fn ess_by_fft_matches_direct_and_is_fast() {
+        let direct = |chains: &[Vec<f64>]| -> f64 {
+            let (m, n) = (chains.len(), chains[0].len());
+            let means: Vec<f64> = chains.iter().map(|c| c.iter().sum::<f64>() / n as f64).collect();
+            let acov = |c: usize, t: usize| (0..n - t).map(|i| (chains[c][i] - means[c]) * (chains[c][i + t] - means[c])).sum::<f64>() / n as f64;
+            let w = (0..m).map(|c| acov(c, 0)).sum::<f64>() / m as f64 * n as f64 / (n as f64 - 1.0);
+            let gm = means.iter().sum::<f64>() / m as f64;
+            let b_n = means.iter().map(|mu| (mu - gm).powi(2)).sum::<f64>() / (m - 1) as f64;
+            let var_plus = (n as f64 - 1.0) / n as f64 * w + b_n;
+            let rho = |t: usize| 1.0 - (w - (0..m).map(|c| acov(c, t)).sum::<f64>() / m as f64) / var_plus;
+            let s = (m * n) as f64;
+            let (mut sum, mut prev, mut t) = (0.0, f64::INFINITY, 0);
+            while t + 1 < n {
+                let mut pair = rho(t) + rho(t + 1);
+                if t == 0 { pair = 1.0 + rho(1); }
+                if !(pair > 0.0) { break; }
+                pair = pair.min(prev);
+                sum += pair; prev = pair; t += 2;
+            }
+            let tau = (-1.0 + 2.0 * sum).max(1.0 / s.log10().max(1.0));
+            (s / tau).min(s * s.log10().max(1.0))
+        };
+        let mut r = crate::model::Rng::new(9);
+        let ar = |phi: f64, n: usize, r: &mut crate::model::Rng| -> Vec<f64> {
+            let mut x = 0.0;
+            (0..n).map(|_| { x = phi * x + (-2.0 * r.unif().ln()).sqrt() * (2.0 * std::f64::consts::PI * r.unif()).cos(); x }).collect()
+        };
+        for phi in [0.0, 0.5, 0.95] {
+            let ch: Vec<Vec<f64>> = (0..3).map(|_| ar(phi, 3000, &mut r)).collect();
+            let (a, b) = (ess_of(&ch), direct(&ch));
+            assert!((a - b).abs() < 1e-8 * b, "phi {phi}: fft {a} direct {b}");
+        }
+        let slow: Vec<Vec<f64>> = (0..4).map(|_| ar(0.9999, 40_000, &mut r)).collect();
+        let t = std::time::Instant::now();
+        let e = ess_of(&slow);
+        assert!(t.elapsed().as_secs_f64() < 1.0 && e > 0.0, "{:?} {e}", t.elapsed());
+    }
 
     /// The first-hitting burn-in: a chain that starts at a poorer point (log posterior well below the bulk) is held
     /// back until it reaches the median of the chains' second halves; chains started in the bulk need none; a chain
