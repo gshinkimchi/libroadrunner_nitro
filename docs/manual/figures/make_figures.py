@@ -409,6 +409,49 @@ def basics_repeats():
     save('basics_repeats', (6.0, 3.4))
 
 
+def basics_capture():
+    """Section 6.5: what 95% means. Left: 50 repeated straight-line experiments, each with its 95% interval for the
+    slope (sigma known, estimate +/- 1.96 se); about 95% contain the true slope. Right: the interval of the chapter's
+    data held fixed, and the slopes of 2000 new experiments; fewer than 95% land in it (on average over experiments
+    83%, P(|Z| < 1.96 / sqrt 2))."""
+    from statistics import NormalDist
+    x = LINE_X
+    sxx = float(((x - x.mean()) ** 2).sum())
+    se = 0.6 / np.sqrt(sxx)
+    rng = np.random.default_rng(31)
+    fig, (a1, a2) = plt.subplots(1, 2)
+    est = np.array([np.polyfit(x, 1.0 + 0.8 * x + rng.normal(0, 0.6, x.size), 1)[0] for _ in range(2000)])
+    cover = np.abs(est - 0.8) <= 1.96 * se
+    for k in range(50):
+        c = 'C0' if cover[k] else 'C3'
+        a1.plot([est[k] - 1.96 * se, est[k] + 1.96 * se], [k, k], color=c, lw=1.4)
+        a1.plot(est[k], k, 'o', color=c, ms=2.5)
+    a1.axvline(0.8, color='k', ls='--', lw=1)
+    a1.set_xlabel('slope')
+    a1.set_ylabel('experiment')
+    a1.set_title(f'{cover[:50].sum()} of 50 intervals contain the true slope', fontsize=9)
+    xd, yd = line_data()
+    b = float(np.polyfit(xd, yd, 1)[0])
+    lo, hi = b - 1.96 * se, b + 1.96 * se
+    new = np.array([np.polyfit(x, 1.0 + 0.8 * x + rng.normal(0, 0.6, x.size), 1)[0] for _ in range(2000)])
+    inside = float(np.mean((new >= lo) & (new <= hi)))
+    a2.hist(new, bins=40, color='0.7', density=True, label='slopes of 2000 new experiments')
+    a2.axvspan(lo, hi, color='C0', alpha=0.2, label='our 95% interval')
+    a2.axvline(0.8, color='k', ls='--', lw=1, label='true slope')
+    a2.axvline(b, color='C0', lw=1.2)
+    a2.set_xlabel('slope')
+    a2.set_yticks([])
+    a2.set_title(f'{inside:.0%} of new estimates fall in our interval', fontsize=9)
+    a2.legend(fontsize=7, loc='upper left')
+    nd = NormalDist()
+    capture = np.array([nd.cdf((e + 1.96 * se - 0.8) / se) - nd.cdf((e - 1.96 * se - 0.8) / se) for e in est])
+    print(f'  capture: coverage of 2000 intervals {cover.mean():.3f}; our b {b:.4f}, interval {lo:.3f} to {hi:.3f}, '
+          f'new estimates inside {inside:.3f} (exact {nd.cdf((hi - 0.8) / se) - nd.cdf((lo - 0.8) / se):.3f}); '
+          f'average over experiments {capture.mean():.3f}, range {capture.min():.2f} to {capture.max():.3f}; '
+          f'theory {2 * nd.cdf(1.96 / np.sqrt(2)) - 1:.3f}')
+    save('basics_capture', (9.0, 3.6))
+
+
 def basics_band():
     """Section 2.6: the straight line with its 95% confidence band and 95% prediction interval, and 10000 repeats
     of the experiment that check how often each holds what it should."""
@@ -938,6 +981,7 @@ if __name__ == '__main__':
     basics_landscape_model()
     basics_local_minima()
     basics_repeats()
+    basics_capture()
     basics_band()
     basics_bootstrap()
     basics_overfit()

@@ -356,6 +356,41 @@ slightly too narrow. Section~\ref{sec:curveband} explains why, and the larger mu
 widens the interval to 0.71 to 1.01.) An interval computed from the curvature in this way is called a \emph{Fisher} interval,
 or a \emph{Wald} interval; section~\ref{sec:fisher} describes how roadrunner\_nitro computes it for any model.
 
+\paragraph{What the 95\% means.} The 95\% is a promise about the method, not about any one interval. Repeat the
+experiment many times, compute a 95\% interval from each data set in the same way, and 95\% of those intervals
+contain the true value (figure~\ref{fig:capture}, left: here 47 of 50, and 94.1\% of 2000). Any single interval
+either contains the true value or does not, and nothing in the data says which. For the one interval you have, the
+useful reading is that it holds the parameter values the data do not rule out: claim any value inside it as the
+true one, and a test at the 5\% level would not reject the claim; claim a value outside it, and the test would. The
+profile likelihood of section~\ref{sec:intervals} builds its intervals exactly this way, stepping the parameter
+away from the best fit until the fit becomes significantly worse.
+
+\paragraph{What it does not mean.} It does not mean that a repeat of the experiment will give an estimate inside
+this interval 95\% of the time, although that reading is common, among experienced researchers too
+\citep{cumming2006}. The interval is centred on this experiment's estimate, which is itself off from the true value
+by its own random error, and the repeat's estimate has an independent error of its own. The difference between the
+two estimates therefore varies more than either: its standard deviation is $\sqrt{2}$ standard errors, while the
+interval reaches 1.96 standard errors either side. A repeat lands inside with probability
+\[
+  P\left(|Z| < \frac{1.96}{\sqrt{2}}\right) = P(|Z| < 1.39) \approx 0.83 ,
+\]
+$Z$ a standard normal variable: 83\%, on average over experiments. For the chapter's data the slope's interval,
+with $\sigma = 0.6$ known, runs from 0.744 to 0.968, and 83.1\% of the slopes from 2000 new experiments fall in it
+(figure~\ref{fig:capture}, right). The figure for one particular interval depends on where its estimate happened to
+land: near the true value, close to 95\%; far from it, much less (9\% for the unluckiest of the 2000 simulated
+intervals). To predict where a new experiment's estimate will fall, the interval has to be about 41\% wider
+($\sqrt{2}$ times).
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\textwidth]{basics_capture}
+\caption{What a 95\% confidence interval promises. Left: 50 repetitions of the straight-line experiment, each with
+the 95\% interval of its slope (estimate $\pm 1.96$ standard errors); the intervals that miss the true slope
+(dashed) are red. Right: the interval from the chapter's data held fixed (shaded; its estimate is the solid line),
+and the slopes of 2000 new experiments (grey): 83\% fall inside it, not 95\%.}
+\label{fig:capture}
+\end{figure}
+
 \paragraph{Beyond the straight line.} The same reasoning applies to any model: a sharply curved landscape means
 small standard errors and narrow intervals, and a flat one large standard errors and wide intervals. A
 parameter along a flat valley, like those of figure~\ref{fig:landscapemodel}, has a large standard error. In the
