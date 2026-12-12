@@ -769,6 +769,91 @@ Option & Default & Meaning \\
 \section{Which method to use}
 \label{sec:samplewhich}
 
+For the usual question, how precisely the data determine each parameter of an ODE model, \textbf{use profile
+likelihood first, the bootstrap as a check, and sampling only when the question needs it}. Where the data determine
+a parameter, the three give the same interval, and profiles get there fastest; where the data do not, only the
+profile says so plainly. The evidence follows.
+
+\paragraph{Three methods, each run to completion.} Profiles (95\%), a parametric bootstrap (1000 replicates) and
+adaptive Metropolis (4 chains, all started at the best fit, without tempering, run until R-hat was at most 1.01 and
+every parameter had an effective sample size of at least 100 per chain) were run without time limits on the three
+smallest problems of the PEtab Benchmark Collection, on Theo, a second computer with 12 threads
+(\code{benchmarks/compare\_methods.py}; results in \code{benchmarks/results}):
+
+\begin{center}
+\small
+\begin{tabular}{lrrrrr}
+\toprule
+Problem & Parameters & Fit (50 starts) & Profiles & Bootstrap & Metropolis \\
+\midrule
+Perelson et al.\ (1996) & 3 & 0.2 s & 0.1 s & 0.7 s & 1.2 s \\
+Salazar-Cavazos et al.\ (2020) & 6 & 130 s & 72 s & 43 min & 2 h 40 min \\
+Bertozzi et al.\ (2020) & 8 & 0.5 s & 0.4 s & 7.5 s & 3.3 s \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+On the two fast models every method takes seconds. On the slower one, where one simulation is costly, the
+difference is what matters: 72 seconds for the profiles against 43 minutes for the bootstrap and 2 hours 40 minutes
+(510\,000 iterations) for Metropolis. The Boehm problem of section~\ref{sec:sampleboehm} tells the same story:
+profiles of all nine parameters in 2.4 s, a converged sample in 72 s.
+
+\paragraph{What they say.} Some of the 95\% intervals (linear values):
+
+\begin{center}
+\small
+\begin{tabular}{llll}
+\toprule
+Parameter & Profile & Bootstrap & Metropolis \\
+\midrule
+Salazar-Cavazos \code{kdephosYN} & 0.0146 -- 0.0199 & 0.0153 -- 0.0205 & 0.0148 -- 0.0199 \\
+Salazar-Cavazos \code{kdephosY1068} & 0.165 -- open & 0.1 -- 100 & 0.238 -- 83.6 \\
+Bertozzi \code{I0\_NY} & 3040 -- 4260 & 3060 -- 4290 & 3050 -- 4340 \\
+Bertozzi \code{R0\_NY} & open -- open & 1.5 -- 5 & 1.54 -- 4.80 \\
+Bertozzi \code{R0\_CA} & open -- open & 3.26 -- 5 & 1.67 -- 4.86 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Where the profile is closed (\code{kdephosYN}, \code{I0\_NY}, and every parameter of Perelson's model) the three
+intervals agree to within a few per cent of their width; for the standard deviation of the measurement noise the
+bootstrap tends to run a little low and Metropolis a little high, for the reasons given in
+section~\ref{sec:samplevalid}. Where the profile is open (3 of the 6 parameters of Salazar-Cavazos's model, 5 of the
+8 of Bertozzi's, on at least one side), the data do not bound the parameter, and the profile says so. The bootstrap
+and Metropolis still report intervals that look like any other, but they run to the parameter's bounds (\code{R0}
+was given bounds 1.5 and 5), so they describe the bounds rather than the data, and they can disagree with each other
+(\code{R0\_CA}: 3.26 to 5 against 1.67 to 4.86). Read at face value they would mislead.
+
+\paragraph{Sampling is fragile.} A sample is only as good as its convergence, and each device that makes a sampler
+faster is also a way for it to go wrong, often silently. In the work behind this chapter: the standard burn-in test
+missed a start transient and inflated a standard deviation fourfold (section~\ref{sec:sampleboehm}); chains started at
+two optima of Perelson's model never met, so the run would not have converged however long it ran; pyPESTO's adaptive
+proposals were still growing after a million iterations, giving intervals about 3\% too narrow
+(section~\ref{sec:samplevalid}). Profiles and the bootstrap have few such settings, give the same result every time,
+and fail visibly: a profile that does not close, bootstrap fits that do not converge.
+
+\paragraph{Prior information does not need a sampler.} A rate constant measured independently, say $0.10 \pm 0.03$,
+enters a fit as a prior, which acts as one more data point (section~\ref{sec:priors}); the profiles then give
+intervals that include it. Where the data determine the parameter, a sample gives the same interval. Where they do
+not, a sample mostly shows the shape of the prior, which was known before.
+
+\paragraph{When sampling is worth its cost.}
+\begin{itemize}
+  \item \textbf{Hierarchical models.} The same pathway measured in 50 single cells: each cell has rate constants of
+        its own, all drawn from one population with a mean and a spread, and the question is often the population's
+        (how much does $k_1$ vary between cells?). A hierarchical model fits both levels together, each cell's
+        parameters and the population's, which means averaging over every cell's parameters: hard by optimization,
+        natural for a sampler. This is the case where sampling is the practical tool (roadrunner\_nitro does not fit
+        hierarchical models yet).
+  \item \textbf{Uncertainty of predictions.} A prediction, such as the curve at a time where nothing was measured,
+        depends on all the parameters together, including how they trade off: if $k_1$ and $k_2$ can only be high
+        together or low together, the prediction can be precise although neither parameter is. Its uncertainty needs
+        many parameter sets that fit the data, and the model run at each. A posterior sample is one source of such
+        sets (section~\ref{sec:posteriorbands}); a bootstrap ensemble is another (section~\ref{sec:bands}).
+\end{itemize}
+
+\paragraph{Costs at a glance.}
+
 \begin{center}
 \begin{tabularx}{\textwidth}{lL{0.2\textwidth}Y}
 \toprule
@@ -776,10 +861,12 @@ Method & Cost & Use \\
 \midrule
 Laplace & seconds & a first look at the joint uncertainty; lists poorly determined parameters; misleading
   for skewed or curved posteriors \\
-Metropolis & minutes to hours & the default; several separate regions of good fits (tempering) \\
+Metropolis & minutes to hours & posterior samples when the question needs them (above); tempering for several
+  separate regions of good fits \\
 NUTS & minutes to hours & one region, long, curved or strongly correlated; problems with many parameters \\
-Profiles & seconds to minutes & confidence intervals, and which parameters can be estimated from the data
-  (section~\ref{sec:intervals}) \\
+Profiles & seconds to minutes & the first choice: confidence intervals, and which parameters can be estimated
+  from the data (section~\ref{sec:intervals}) \\
+Bootstrap & minutes & a check of the profile intervals; prediction bands (section~\ref{sec:intervals}) \\
 \bottomrule
 \end{tabularx}
 \end{center}
