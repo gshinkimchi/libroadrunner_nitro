@@ -19,9 +19,13 @@ result = fit.fit_model(model, data, ['k1', 'k2'])
 print(result)
 
 # Fit of 2 parameters to 10 data points (9 of 10 starts reached the best fit)
-#   k1 = 0.47004    (95% interval 0.4275 to 0.5168)
-#   k2 = 0.18585    (95% interval 0.1652 to 0.2091)
+#   k1 = 0.47004    +0.055/-0.05     (95% interval 0.4204 to 0.5255)
+#   k2 = 0.18585    +0.028/-0.024    (95% interval 0.1618 to 0.2135)
 #   measurement error estimated from the scatter of the data: 0.7813
+#   AIC 27.2125, AICc 31.2125, BIC 28.1202
+#
+# The error was estimated from the same 10 points, so the intervals use Student's t with 10 - 2 = 8 degrees of
+# freedom (multiplier 2.31 at 95%) instead of the normal 1.96.
 
 try:
     import matplotlib.pyplot as plt

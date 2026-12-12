@@ -1,0 +1,875 @@
+\chapter{Bayesian sampling}
+\label{ch:sampling}
+
+The intervals of chapter~\ref{ch:fitting} answer the question ``which parameter values fit the data about as well
+as the best ones?'' one parameter at a time. Bayesian sampling answers it for all the parameters together. It
+draws thousands of parameter sets, each with a frequency proportional to how well it fits the data (and how
+plausible the priors say it is). From those draws come the interval of each parameter, the correlations between
+them, and the shape of the whole region of good fits, curved or split into several pieces, without the Gaussian
+assumptions of the Fisher intervals.
+
+The price is computing time and the need to check that the sampling has worked. This chapter explains what is
+computed, how roadrunner\_nitro gets the sampler to the right place quickly (it runs an optimizer first), how to read the
+diagnostics that say whether to trust the result, and what to expect on problems where many parameters
+cannot be estimated from the data.
+
+\section{The posterior}
+\label{sec:posterior}
+
+For parameters $\theta$ and data $y$ the \emph{posterior} density is
+\[
+  p(\theta \mid y) \;\propto\; L(\theta)\, \pi(\theta),
+\]
+the likelihood $L(\theta)$ of the data (section~\ref{sec:objective}; the objective is $-\log L$ plus the priors'
+terms) times the \emph{prior} $\pi(\theta)$, what is known about the parameters before the data. A
+\emph{credible interval} at 95\% holds 95\% of the posterior's probability. The draws are on the parameters'
+estimation scales (\code{'log10'} for rate constants by default), and the intervals are converted to linear values
+for the printout.
+
+\paragraph{Parameters without a prior} are uniform within their bounds on their estimation scale: a rate constant
+searched on a log10 scale between $10^{-5}$ and $10^{5}$ has every decade equally likely. The bounds then matter: a
+parameter that the data cannot pin down spreads over the whole range they allow. A prior on the linear value of a
+log-scaled parameter (section~\ref{sec:priors}) is converted to the scale it is sampled on (the Jacobian of the
+change of variable), so the prior means what it says.
+
+\paragraph{Credible and confidence intervals.} A confidence interval (profile, bootstrap, Fisher) is a statement
+about the procedure: 95\% of such intervals, over repeated experiments, contain the true value. A credible
+interval is a statement about the parameter, given these data and the priors. With flat priors and a posterior
+close to Gaussian the two agree; section~\ref{sec:samplefirst} shows a case.
+
+\section{Why an optimizer runs first}
+\label{sec:optfirst}
+
+A Markov chain Monte Carlo (MCMC) sampler is a random walk through parameter space whose steps are accepted or
+rejected so that, in the long run, the walk visits each region in proportion to its posterior probability. ``In the
+long run'' is the catch. Started at a random point, the walk first has to find the region where the posterior is
+large, which for a model with tens of parameters and a likelihood that falls by many orders of magnitude away
+from the data can take days. Only the part of the walk after it has arrived is a sample of the posterior, and
+nothing in the walk itself says clearly when that was.
+
+An optimizer finds that region far faster: a multistart fit (section~\ref{sec:optimizers}) goes downhill on the
+exact gradient from many starting points and reaches the best fits in seconds or minutes. So roadrunner\_nitro does this
+by default:
+
+\begin{enumerate}
+  \item \textbf{Fit.} Unless starting points are given, \code{sample} first runs \code{p.fit} (a multistart fit
+        with the same seed). \code{ModelFit.sample} uses the fit already made.
+  \item \textbf{Start at the optima.} The chains start at the best optima of the fit: every distinct optimum
+        within 10 log-likelihood units of the best (further ones are so much less probable that the posterior
+        barely visits them). With several such optima the chains are spread over them, so separate regions of
+        good fits are represented from the first step.
+  \item \textbf{Shape the steps.} At the best optimum the curvature of the objective (its Hessian) gives the
+        size and orientation of the region of good fits: the \emph{Laplace approximation}
+        (section~\ref{sec:laplace}). The sampler's first steps are drawn from that shape instead of being learned
+        from scratch, so the chains move well from the start, even when parameters are strongly correlated.
+  \item \textbf{Check identifiability.} The same Hessian shows directions along which the objective is flat:
+        parameters that can barely be estimated from the data. They are listed, with a warning, before any sampling is done
+        (section~\ref{sec:sloppy}).
+\end{enumerate}
+
+Starting at the optimum removes the search, which is most of the cost of a naive run; the chains need little or no
+burn-in. It does not prove anything about the result: the diagnostics of section~\ref{sec:diagnostics} still decide
+whether the chains have explored the posterior. A chain started at the optimum and stuck there looks converged to
+the eye; R-hat and the effective sample size are what show it is not.
+
+To start elsewhere, pass \code{start}: one point, a list of points (one per chain, cycled), or a \code{FitResult}.
+
+\section{A first sample}
+\label{sec:samplefirst}
+
+The fit of section~\ref{sec:firstfit} estimated \code{k1} and \code{k2} and the measurement error from 10 points.
+\code{result.sample()} samples all three:
+
+\begin{lstlisting}[language=Python]
+from roadrunner_nitro import fit
+
+result = fit.fit_model(model, data, ['k1', 'k2'])
+s = result.sample()                 # 2.6 s
+print(s)
+\end{lstlisting}
+\begin{lstlisting}[style=outwider]
+<fit.SampleResult: 4 chains x 10000 draws after burn-in 0, 95% equal-tailed credible intervals, 191483 evaluations>
+  k1     median 0.470175  [0.42116, 0.526324]  R-hat 1.001  ESS 5501
+  k2     median 0.185909  [0.162188, 0.214282]  R-hat 1.001  ESS 5374
+  sigma  median 0.816269  [0.527146, 1.49986]  R-hat 1.001  ESS 3288
+  sampler metropolis; acceptance 0.24, 0.24, 0.24, 0.24
+\end{lstlisting}
+
+\paragraph{Reading the output.} Four chains ran 10\,000 iterations each; no iterations had to be dropped as
+burn-in, because the chains started at the fit. Each parameter has its median and its 95\% credible interval, as linear
+values, and two diagnostics: R-hat near 1 (the chains agree) and an effective sample size (ESS) in the thousands
+(section~\ref{sec:diagnostics}). Nothing is flagged, so the summary can be trusted. The intervals of \code{k1} and
+\code{k2} are close to the fit's Fisher intervals, $[0.420, 0.526]$ and $[0.162, 0.214]$: this model is nearly
+linear in its parameters over the interval, where the two kinds of interval agree (figure~\ref{fig:samplefirst}).
+
+\paragraph{The measurement error is sampled too.} The fit estimated the error from the residuals, so the sample
+treats it as an unknown, \code{sigma} (on a log10 scale), and the intervals of \code{k1} and \code{k2} include the
+uncertainty of the error. Its interval, $[0.53, 1.50]$, is skewed to the right, as the uncertainty of a standard
+deviation estimated from 10 points should be. Given an error (\code{sigma=0.8} in \code{fit\_model}), it stays
+fixed.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\textwidth]{sample_first}
+\caption{\code{s.plot\_marginals(compare=result.fisher)} for the first fit: the posterior of each parameter on its
+log10 scale, its median (solid) and 95\% credible interval (dashed), and the Fisher interval (dotted red), which
+nearly coincides.}
+\label{fig:samplefirst}
+\end{figure}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.55\textwidth]{sample_corner}
+\caption{\code{s.plot\_corner()}: each pair of parameters below the diagonal, each marginal on it. \code{k1} and
+\code{k2} are strongly correlated: a larger production with a larger degradation gives nearly the same steady
+level, so their ratio can be estimated from the data better than either.}
+\label{fig:samplecorner}
+\end{figure}
+
+\paragraph{The joint shape.} \code{s.plot\_corner()} (figure~\ref{fig:samplecorner}) shows what one-parameter
+intervals cannot: \code{k1} and \code{k2} move together. Any quantity computed from the draws inherits that
+correlation correctly. For example, the posterior of the steady state $X_0 k_1 / k_2$ is
+\code{10 * s.samples\_linear[:, 0] / s.samples\_linear[:, 1]}, one value per draw, whose percentiles are its
+credible interval.
+
+\paragraph{What the result holds.} \code{samples} (draws $\times$ parameters, after burn-in, all chains pooled, on
+the estimation scales) and \code{samples\_linear}; \code{chains} (chains $\times$ draws $\times$ parameters);
+\code{mean}, \code{median}, \code{sd}, \code{lower}, \code{upper} and their \code{*\_linear} forms;
+\code{intervals\_linear} as a dictionary; \code{rhat}, \code{ess\_bulk}, \code{ess\_tail}, \code{flagged},
+\code{burn\_in}, \code{acceptance}, \code{evaluations}; \code{to\_dataframe()}; \code{prediction\_bands}, bands of
+the model's outputs from the draws (section~\ref{sec:posteriorbands}); and the plots \code{plot\_trace},
+\code{plot\_marginals} and \code{plot\_corner}. \code{hpd=True} gives highest-density intervals (the shortest
+interval holding 95\%) instead of equal-tailed ones.
+
+\paragraph{Step by step.} With \code{ModelFitter} (section~\ref{sec:modelfitter}) sampling is one more step after
+the fit:
+
+\begin{lstlisting}[language=Python]
+result = f.fit()
+s = f.sample()             # the chains start at this fit
+print(s)
+f.plot_posterior()         # histograms; corner=True: each pair too
+\end{lstlisting}
+
+\code{plot\_posterior} draws figure~\ref{fig:samplefirst}, with the fit's own intervals for comparison, and with
+\code{corner=True} figure~\ref{fig:samplecorner}.
+
+\code{f.sample()} refuses to run before \code{f.fit()}, or when a step since (a parameter, a measurement, the error
+or a prior) has changed the problem: the chains must start at the best fit of the problem as it stands. In a class
+this makes the order of the method visible: first the optimizer finds the best fit, then the sampler explores
+around it.
+
+\section{The Laplace approximation}
+\label{sec:laplace}
+
+The Laplace approximation replaces the posterior by a Gaussian centred at the optimum, with covariance the inverse
+of the Hessian of the objective there. It costs one Hessian, seconds rather than minutes, and is good when the
+posterior is close to Gaussian. \code{result.laplace()} (or \code{p.laplace(theta)}, which fits first when
+\code{theta} is omitted):
+
+\begin{lstlisting}[language=Python]
+print(result.laplace())
+\end{lstlisting}
+\begin{lstlisting}[style=out]
+<fit.LaplaceResult: Gaussian at the optimum, 95% intervals>
+  k1     0.470045  [0.426883, 0.517571]
+  k2     0.185855  [0.164855, 0.209529]
+  sigma  0.781341  [0.478674, 1.27538]
+\end{lstlisting}
+
+It differs from the Fisher intervals of section~\ref{sec:fisher} in two ways. The Hessian is the full one,
+computed by central differences of the exact gradient, not the Gauss-Newton $\mathbf{J}^\mathsf{T}\mathbf{J}$; so
+it includes the priors and works for problems that estimate their noise, which have no Fisher intervals. And the
+interval is the Gaussian one at 1.96 standard deviations, without Student's $t$. Comparing it with the sample shows
+where the Gaussian falls short: the sampled interval of \code{sigma}, $[0.53, 1.50]$, is longer and further to the
+right than the Laplace one, $[0.48, 1.28]$.
+
+The result holds \code{x}, \code{cov}, \code{sd}, \code{corr}, \code{hessian}, the intervals on both scales,
+\code{positive\_definite} (false when the point is not a proper minimum in every direction),
+\code{poorly\_determined}, and \code{samples(n)}, draws from the Gaussian within the bounds.
+
+\paragraph{Its role in sampling.} \code{sample} computes the Laplace approximation at the first starting point and
+uses its covariance as the shape of the first proposals (\code{proposal='laplace'}, the default;
+\code{proposal='adaptive'} learns the shape from small steps instead). \code{s.laplace} is the approximation used.
+
+\paragraph{Poorly determined parameters.} The eigenvectors of the Hessian are directions in parameter space; a
+small eigenvalue is a direction along which the objective hardly changes. Eigenvalues below $10^{-8}$ of the
+largest count as flat. A parameter with a large part in a flat direction, or whose variance would exceed the square
+of its bound range, is \emph{poorly determined}: the data say little about it, and its Gaussian interval means
+nothing (it is capped at the bounds). These are listed in \code{poorly\_determined} and marked in the printout, and
+\code{sample} warns about them before it starts. Check them with their profiles
+(section~\ref{sec:intervals}).
+
+\section{Is the sample good enough? Diagnostics}
+\label{sec:diagnostics}
+
+The draws of one chain are not independent: each step starts from the last. A run of 10\,000 iterations may hold
+the information of only a few hundred independent draws, or, if the chain has not explored the posterior, much
+less. Two numbers per parameter say how much information the run holds, following \citet{vehtari2021}:
+
+\begin{description}
+  \item[R-hat] compares the spread within each chain with the spread between chains (each chain split in half,
+        the draws replaced by their ranks so that long tails do not distort it). Chains that have each explored
+        the whole posterior agree, and R-hat is close to 1. A value above 1.01 means the chains still disagree:
+        they have not converged.
+  \item[ESS] (effective sample size) is the number of independent draws the correlated draws are worth.
+        \code{ess\_bulk} is for the centre of the distribution (medians, means), \code{ess\_tail} for the 5\% and
+        95\% quantiles (the ends of the interval). At least 100 per chain is needed for the interval ends to be
+        reliable to a few per cent of the width.
+\end{description}
+
+Parameters with R-hat above 1.01 or either ESS below 100 per chain are listed in \code{s.flagged} and marked in the
+printout. \textbf{Do not use the summary of a flagged parameter.} The remedies, in order: continue the run
+(section~\ref{sec:continue}); try NUTS (section~\ref{sec:nuts}); look at the trace and the profile, since a
+parameter that cannot be estimated from the data may never converge in a reasonable time (section~\ref{sec:sloppy}).
+
+\paragraph{Burn-in.} The first part of each chain, before it settled, is dropped. By default the point is the later
+of two. The first is found by Geweke's test, as in pyPESTO: from successive starts (0, 5\%, \ldots, 95\% of the
+chain) the first where the mean of the next 10\% agrees with the mean of the last half, for every parameter. The
+second is the iteration by which every chain has reached the bulk of the posterior: each chain's log posterior must
+first rise to the median log posterior of the second halves of all the chains. The second rule is needed because
+the chains start at the fit's best distinct optima, and a chain started at a poorer one can take thousands of
+iterations to leave it; inside Geweke's first window such a stretch raises the window's variance as much as its
+mean, and the test misses it (section~\ref{sec:sampleboehm}). A chain started at the best fit reaches the bulk at
+once. \code{s.burn\_in} is the number of iterations dropped. If no Geweke start passes, or a chain reaches the bulk
+only in the last quarter of the run, half of each chain is dropped and \code{s.burn\_in\_failed} is true: a sign the
+run is too short. \code{burn\_in=1000} fixes the number instead.
+
+\paragraph{Acceptance.} The fraction of proposed steps accepted, per chain. Adaptive Metropolis tunes it toward
+0.234, the optimum for random-walk proposals \citep{gelman1996}; NUTS toward 0.8. A chain far from that (say below
+0.05) is stuck.
+
+\paragraph{The trace.} \code{s.plot\_trace()} draws each chain against the iteration, burn-in shaded. Chains that
+overlap and look like noise around a constant level have mixed; chains at different levels, or wandering slowly,
+have not (figure~\ref{fig:sampletrace}).
+
+\section{How sure is the fitted curve? Bands from the posterior}
+\label{sec:posteriorbands}
+
+Each draw of the sample is a complete set of parameter values that fits the data about as well as the posterior
+says it should. Simulate the model at each of many draws and there is one curve per draw; at each time, the middle
+95\% of those curves is the \emph{credible band} of the model's output. It answers the question of
+section~\ref{sec:curveband}, how precisely the curve is known, without the linear approximation behind the usual
+band. For the first fit and its sample:
+
+\begin{lstlisting}[language=Python]
+b = result.prediction_bands('posterior', sample=s)    # 0.01 s
+print(b)
+value, lower, upper = b['S1']
+i = 100                                               # b.x[100] is time 15
+print(f'{lower[i]:.3f} {value[i]:.3f} {upper[i]:.3f}')
+\end{lstlisting}
+\begin{lstlisting}[style=out]
+<PredictionBands: 1 output(s) at 201 points, 95%, posterior draws: 1000 (0 failed)>
+22.964 23.720 24.421
+\end{lstlisting}
+
+\paragraph{Reading it.} At time 15 the model's \code{S1} lies between 22.96 and 24.42 with 95\% posterior
+probability; \code{value} is the median of the 1000 curves there. The linear band of section~\ref{sec:bands} gives
+23.03 to 24.44 at the same time, and the two bands nearly coincide everywhere (figure~\ref{fig:samplebands}, left).
+That is expected: this model is nearly linear in its parameters over the region the data allow, which is also why
+the credible intervals of \code{k1} and \code{k2} matched the Fisher intervals (section~\ref{sec:samplefirst}).
+The posterior band includes the uncertainty of the measurement error, which was sampled with the parameters; the
+linear band allows for it with Student's $t$ multiplier (section~\ref{sec:curveband}).
+
+\paragraph{When the two bands differ.} The linear band is the fitted value plus or minus a multiple of a standard
+deviation, always symmetric, and it can go where no parameter values could take the model, below zero for
+example. The posterior band is made of the model's own curves, so it is asymmetric where the model responds
+unevenly to its parameters and stays within what the model can do. The two part company when parameters are poorly
+determined, when the model is strongly nonlinear in them over their intervals, or when the posterior has several
+regions of good fits; then trust the posterior band, provided the sample passed its diagnostics
+(section~\ref{sec:diagnostics}). A curve can be well determined even when single parameters are not: correlated
+parameters (figure~\ref{fig:samplecorner}) can move together without moving the curve.
+
+\paragraph{How many draws.} The band is computed from \code{draws} draws (default 1000), evenly spaced over the
+pooled samples so that every chain contributes; all of them when the sample has fewer. Each draw costs one
+simulation. With 1000 draws, 25 curves lie beyond each edge of a 95\% band, enough for a smooth edge; more draws
+make the edges steadier, not the band wider. Successive draws of a chain are correlated, so thinning loses little.
+
+\subsection{Where new measurements fall: the posterior predictive band}
+
+The credible band is for the curve, not for the points: a new measurement also carries its measurement error. With
+\code{noise=True}, each draw's simulated output gets one random measurement error, drawn from the noise model with
+that draw's own \code{sigma}:
+
+\begin{lstlisting}[language=Python]
+pp = result.prediction_bands('posterior', sample=s, noise=True, draws=4000)
+\end{lstlisting}
+\begin{lstlisting}[style=outwider]
+<PredictionBands: 1 output(s) at 201 points, 95%, posterior draws: 4000 (0 failed), measurement noise included>
+\end{lstlisting}
+
+At time 15 it runs from 21.80 to 25.61, more than twice the width of the credible band: as for the prediction
+interval of a straight line (section~\ref{sec:curveband}), the measurement noise, not the uncertainty of the curve,
+sets the width. This is the \emph{posterior predictive band}. It carries three uncertainties at once: of the
+parameters, of the measurement error itself, and the measurement noise. Its edges are percentiles of random values,
+so they are a little ragged (figure~\ref{fig:samplebands}, right); more draws smooth them. Near time 0 it dips below
+zero, since a normal error around 0 can be negative; a log-normal noise model (\code{transformation='log'} on the
+observable) keeps it positive.
+
+\paragraph{A check of the fit.} About 95\% of the data should lie inside the 95\% posterior predictive band. Here
+all 10 do. Many points outside it, points outside at one end of the time course, or long runs of points on one side
+of the median say that the model or its noise model does not describe the data. Points well inside throughout say
+the measurement error may be overestimated. This is a mild check, because the same data made the posterior, which
+pulls the band towards them; it finds a model that cannot follow the data, or a noise model of the wrong size, but
+it is not a test against new data.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\textwidth]{sample_bands}
+\caption{Bands of the first fit from its posterior sample. Left: the 95\% credible band of the curve (lines) from
+1000 draws and the linear band (grey), which nearly coincide. Right: the 95\% posterior predictive band (light) from
+4000 draws, where new measurements are expected, around the credible band (dark); all 10 data points lie inside.}
+\label{fig:samplebands}
+\end{figure}
+
+\paragraph{Plotting.} \code{result.plot(bands='posterior')} draws the data, the fitted curve and the credible band;
+\code{noise=True} the posterior predictive band. Both use \code{result.sample\_result}, the sample kept from an
+earlier call; without one, they sample first, with \code{sample()}'s defaults, and keep the result there. A
+\code{sample} given to \code{prediction\_bands} is used but not kept. A sample read from a file
+(\code{fit.SampleResult.from\_json}) works too.
+
+\paragraph{Step by step.} After \code{f.sample()}, \code{f.plot\_posterior\_bands()} draws the credible band and
+\code{f.plot\_posterior\_bands(noise=True)} the posterior predictive band with the data: in a class, the picture
+that shows whether the fitted model, uncertainty included, accounts for what was measured.
+
+\paragraph{Any problem, any output.} For a \code{Problem} sampled directly, the result itself computes bands of any
+output: an observable, or a formula over model symbols, at any times, in any condition of the problem:
+
+\begin{lstlisting}[language=Python]
+s = problem.sample(start=r)
+b = s.prediction_bands(['S1', 'S1 + S2'], times, 'control')      # credible
+pp = s.prediction_bands('S1_obs', times, 'control', noise=True)   # predictive
+\end{lstlisting}
+
+\code{noise=True} needs observables, since a formula has no noise model. The noise follows each observable's
+model: normal or Laplace, on its transformed scale (log-normal for \code{transformation='log'}), with the \code{sigma} its
+noise formula gives at each draw, so estimated noise parameters vary with the draws. \code{seed} fixes the random
+errors: the same seed gives the same band. \code{problem.prediction\_bands(theta, outputs, times, condition,
+method='posterior', ensemble=s)} is the same call, and takes an array of draws as well. \code{noise=True} works for
+a bootstrap ensemble too (\code{result.prediction\_bands('bootstrap', noise=True)}), giving a prediction band from
+the bootstrap; the linear band has no noise option.
+
+\section{The samplers}
+\label{sec:samplers}
+
+\subsection{Adaptive Metropolis with parallel tempering}
+
+The default, \code{method='metropolis'}. Each step proposes a random move from a Gaussian centred at the current
+point; the move is accepted with probability $\min(1, p(\theta^\ast)/p(\theta))$, $\theta^\ast$ the proposed point, otherwise the chain stays where it
+is. The Gaussian's shape matters: too small and the chain crawls, too large and nearly every step is rejected.
+\emph{Adaptive} Metropolis \citep{haario2001} learns it as it goes:
+
+\begin{itemize}
+  \item For the first 200 steps the proposal is fixed: $(2.38^2/d)$ times the Laplace covariance ($d$ the number of
+        parameters), or, without it, 1\% of each parameter's range.
+  \item From then on it is the covariance of the chain's own draws (started from the Laplace covariance, which
+        counts as 100 draws), times a scale tuned toward an acceptance of 0.234. The tuning slows as the run goes
+        on (step weight $t^{-0.6}$), so the chain still samples the right distribution. One step in 20 keeps using
+        the fixed proposal, so the chain can always move even if the learned shape is poor
+        \citep{roberts2009}.
+\end{itemize}
+
+\paragraph{Parallel tempering.} A posterior with several separate regions of good fits traps a random walk in
+whichever it found first. Each of the \code{chains} independent ensembles therefore runs a ladder of
+\code{temperatures} chains (6 by default). The chain at temperature $T$ samples $L(\theta)^{1/T}\pi(\theta)$:
+$T = 1$ is the posterior, and at the hottest, $T = 1000$ (\code{max\_temperature}), the likelihood is flattened so
+far that the chain roams almost freely within the priors. After every iteration neighbouring chains propose to
+swap their states. A hot chain that has wandered into another region can pass it down the ladder to the $T = 1$
+chain, which is the one recorded. The temperatures between 1 and the hottest adapt so that swaps between all
+neighbours are accepted equally often \citep{vousden2016}. \code{temperatures=1} turns tempering off.
+
+\paragraph{Cost.} Each iteration evaluates the objective at most once per chain and temperature, a simulation
+of the whole problem: up to $n \times \text{chains} \times \text{temperatures}$, 240\,000 for the default 10\,000
+iterations of 4 chains of 6 temperatures. A proposal outside the bounds is rejected without a simulation, so the
+count is usually lower (191\,483 for the first example). The chains run in parallel on the available cores.
+
+\subsection{NUTS}
+\label{sec:nuts}
+
+\code{method='nuts'}, the No-U-Turn sampler \citep{hoffman2014}, the default sampler of Stan. Instead of a random
+step it follows a trajectory: the parameters are treated as the position of a particle moving on the surface
+$-\log p(\theta)$, given a random momentum, and moved by many small steps along the exact gradient (Hamiltonian
+dynamics). The trajectory is extended, doubling each time, until it starts to turn back on itself, and the next
+draw is taken from along it. One draw can therefore travel the whole length of a long, curved, narrow region of
+good fits, where a random walk moves a little at a time \citep{betancourt2017}.
+
+\begin{itemize}
+  \item \textbf{Gradients.} Each step needs the gradient of the objective, which roadrunner\_nitro computes exactly from
+        the forward sensitivities, as the optimizers do. A draw costs one gradient evaluation per step of its
+        trajectory, up to $2^{\text{max\_depth}} = 1024$.
+  \item \textbf{Bounds.} Each parameter is sampled through a logit transform of its position between its bounds,
+        so trajectories never leave them.
+  \item \textbf{Warm-up.} The first \code{warmup} iterations (1000) tune the step size, toward an acceptance of
+        \code{target\_accept} (0.8), and the metric, the covariance that scales the momentum. The metric starts from
+        the Laplace covariance and is re-estimated from the chain's draws in windows of growing length, as in Stan.
+        Warm-up draws are not recorded; then \code{n} draws (1000) per chain are.
+  \item \textbf{Divergences.} A step whose energy error explodes (above 1000) marks a region too sharply curved for
+        the step size; the trajectory ends there and the draw is counted as divergent. Divergences mean the sample
+        may miss that region: raise \code{target\_accept} (to 0.95, giving smaller steps) and check again.
+  \item \textbf{No tempering.} NUTS does not hop between separate regions; use it when the optima of the fit
+        agree, and adaptive Metropolis with tempering when they do not.
+\end{itemize}
+
+\code{result.sample(method='nuts')} for the first fit took 1.6 s:
+
+\begin{lstlisting}[style=outwider]
+<fit.SampleResult: 4 chains x 1000 draws after burn-in 0, 95% equal-tailed credible intervals, 22036 evaluations>
+  k1     median 0.470094  [0.424034, 0.523472]  R-hat 1.001  ESS 2714
+  k2     median 0.185927  [0.162336, 0.213163]  R-hat 1.001  ESS 2743
+  sigma  median 0.812194  [0.52282, 1.49757]  R-hat 1.002  ESS 1703
+  sampler nuts; acceptance 0.86, 0.91, 0.93, 0.83
+  divergences 0; mean tree depth 2.5, 2.7, 2.7, 2.5
+\end{lstlisting}
+
+The same intervals as adaptive Metropolis, from 4000 draws instead of 40\,000, with an effective sample size more
+than half the number of draws. The extra lines report divergences and the mean tree depth (the trajectories had
+about $2^{2.5} \approx 6$ steps).
+
+\section{A larger problem}
+\label{sec:sampleboehm}
+
+The \citet{boehm2014} problem of section~\ref{sec:intervals} has 9 estimated parameters, three of them noise
+standard deviations:
+
+\begin{lstlisting}[language=Python]
+p = fit.Problem.from_petab('Boehm_JProteomeRes2014/problem.yaml')
+r = p.fit(n_starts=50, seed=1)
+print(p.laplace(r))
+\end{lstlisting}
+\begin{lstlisting}[style=outwider]
+<fit.LaplaceResult: Gaussian at the optimum, 95% intervals>
+  Epo_degradation_BaF3  0.0269734  [0.0184331, 0.0394707]
+  k_exp_hetero          1e-05  [1e-05, 3.10894]
+  k_exp_homo            0.00616807  [0.00307633, 0.012367]
+  k_imp_hetero          0.0163717  [0.0122486, 0.0218828]
+  k_imp_homo            10316.1  [1e-05, 100000]  (poorly determined: see the profile)
+  k_phos                15765.5  [12881.3, 19295.5]
+  sd_pSTAT5A_rel        3.85193  [2.55518, 5.8068]
+  sd_pSTAT5B_rel        6.58931  [4.55758, 9.52678]
+  sd_rSTAT5A_rel        3.152  [2.19218, 4.53208]
+\end{lstlisting}
+
+The Laplace approximation already shows the problem's shape. Seven intervals are close to the profile intervals of
+section~\ref{sec:intervals}. \code{k\_imp\_homo} is poorly determined: its profile is open above. \code{k\_exp\_hetero}
+sits at its lower bound, where a Gaussian is a poor description; its profile is open below.
+
+\paragraph{Adaptive Metropolis.} 100\,000 iterations of 4 chains of 6 temperatures took 72 s on 10 cores:
+
+\begin{lstlisting}[language=Python]
+s = p.sample(n=100000, start=r, seed=1)
+print(s)
+\end{lstlisting}
+\begin{lstlisting}[style=outwider]
+<fit.SampleResult: 4 chains x 95456 draws after burn-in 4544, 95% equal-tailed credible intervals, 1527098 evaluations>
+  Epo_degradation_BaF3  median 0.0275595  [0.018872, 0.040409]  R-hat 1.002  ESS 3076
+  k_exp_hetero          median 5.7033e-05  [1.08408e-05, 0.000857784]  R-hat 1.001  ESS 5768
+  k_exp_homo            median 0.00614459  [0.00285021, 0.0123724]  R-hat 1.000  ESS 7448
+  k_imp_hetero          median 0.0161831  [0.0123026, 0.0216153]  R-hat 1.002  ESS 3247
+  k_imp_homo            median 699.981  [2.7486, 77133]  R-hat 1.002  ESS 3186
+  k_phos                median 16059.7  [13107.9, 20221.6]  R-hat 1.000  ESS 2964
+  sd_pSTAT5A_rel        median 4.28721  [2.9225, 6.9244]  R-hat 1.001  ESS 2754
+  sd_pSTAT5B_rel        median 6.98031  [4.95448, 10.4714]  R-hat 1.001  ESS 2532
+  sd_rSTAT5A_rel        median 3.32401  [2.39508, 5.08233]  R-hat 1.002  ESS 3335
+  sampler metropolis; acceptance 0.22, 0.22, 0.23, 0.23
+  poorly determined by the data: k_imp_homo (their posterior follows the bounds)
+\end{lstlisting}
+
+R-hat is below 1.01 everywhere, every effective sample size is in the thousands, and nothing is flagged. The first
+4544 iterations of each chain were dropped as burn-in (the trace, below, shows why). The posterior of
+\code{k\_imp\_homo} runs from about 2.7 to the upper bound, as its profile does (figure~\ref{fig:sampleboehm}).
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\textwidth]{sample_boehm}
+\caption{\code{s.plot\_marginals(compare=p.profile(r.best))} for the Boehm problem, adaptive Metropolis: the
+posterior of each parameter on its log10 scale, its 95\% credible interval (dashed) and the profile interval
+(dotted red; one end only where the profile is open). Where a parameter can be estimated from the data the two agree. The
+credible intervals of the three noise standard deviations sit a little higher than the profile intervals: the
+posterior averages over the other parameters, where the profile takes the best of them.}
+\label{fig:sampleboehm}
+\end{figure}
+
+\paragraph{The trace.} Figure~\ref{fig:sampletrace} shows two of the parameters over the run. The fit found
+optima within 10 log-likelihood units of the best (objectives 138.2, 145.8 and 147.5), and the four chains started
+at its four best distinct points: one at the best optimum, three at the other two, where \code{k\_imp\_homo}
+$\approx 0.02$ and \code{k\_phos} is lower. Those three spend their first few thousand iterations there before they
+reach the main region. Geweke's test alone does not see this: inside its first window, the stretch at the poorer
+optimum raises the window's variance as much as its mean. An earlier version relied on Geweke's test alone, kept
+those iterations, and its Boehm sample had a spurious bump at the low end of \code{k\_imp\_homo} (the lower end of
+its credible interval was 1.5 instead of 2.7), a \code{k\_exp\_homo} standard deviation four times too large, and
+three parameters flagged. The comparison with pyPESTO and NUTS found it (section~\ref{sec:samplevalid}). The burn-in
+now also waits until every chain has reached the bulk of the posterior (section~\ref{sec:diagnostics}): here 4544
+iterations, the shaded part of the trace.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.8\textwidth]{sample_trace}
+\caption{\code{s.plot\_trace(['k\_imp\_homo', 'k\_phos'])}: the four chains (colours) over 100\,000 iterations.
+\code{k\_imp\_homo} moves over its whole range from the upper bound down to about 1 (log10 0), the region the data
+cannot narrow; \code{k\_phos} stays in a band. The first few thousand iterations of three chains are near the fit's
+second and third optima; the shading is the burn-in, which drops them.}
+\label{fig:sampletrace}
+\end{figure}
+
+\paragraph{NUTS.} 1000 warm-up iterations and 1000 draws per chain took 141 s:
+
+\begin{lstlisting}[language=Python]
+u = p.sample(method='nuts', start=r, seed=1)
+print(u)
+\end{lstlisting}
+\begin{lstlisting}[style=outwider]
+<fit.SampleResult: 4 chains x 1000 draws after burn-in 0, 95% equal-tailed credible intervals, 55842 evaluations>
+  Epo_degradation_BaF3  median 0.0274679  [0.0186444, 0.0408759]  R-hat 1.001  ESS 2391
+  k_exp_hetero          median 5.94985e-05  [1.09757e-05, 0.000838555]  R-hat 1.003  ESS 1502
+  k_exp_homo            median 0.00603667  [0.00272767, 0.0123877]  R-hat 1.001  ESS 2035
+  k_imp_hetero          median 0.0163162  [0.0122928, 0.0218031]  R-hat 1.001  ESS 2657
+  k_imp_homo            median 689.282  [2.92153, 75458.4]  R-hat 1.003  ESS 1710
+  k_phos                median 16009.6  [13010.1, 20115]  R-hat 1.001  ESS 2294
+  sd_pSTAT5A_rel        median 4.25904  [2.92272, 6.68811]  R-hat 1.001  ESS 2616
+  sd_pSTAT5B_rel        median 7.01018  [5.06317, 10.6331]  R-hat 1.001  ESS 3174
+  sd_rSTAT5A_rel        median 3.31776  [2.41099, 5.07126]  R-hat 1.003  ESS 3117
+  sampler nuts; acceptance 0.85, 0.85, 0.76, 0.86
+  divergences 0; mean tree depth 3.9, 3.9, 3.7, 3.9
+  poorly determined by the data: k_imp_homo (their posterior follows the bounds)
+\end{lstlisting}
+
+Nothing is flagged and there are no divergences. The medians and intervals agree with adaptive Metropolis: the upper
+end of \code{k\_exp\_homo}, for example, is 0.0124 in both, and the profile's is 0.0119. NUTS used 55\,842 gradient
+evaluations, about 14 per draw, against 1.5 million objective evaluations for Metropolis. A gradient costs more than
+an objective (it needs the sensitivities), so the run takes longer than its evaluation count suggests: 141 s against
+72 s. On this problem the two are equally good; NUTS gets its effective samples from far fewer, far less correlated
+draws.
+
+\paragraph{Times.} On this problem and 10 cores:
+
+\begin{center}
+\begin{tabular}{lrr}
+\toprule
+Step & Time & Evaluations \\
+\midrule
+Multistart fit, 50 starts & 2 s & \\
+Profiles, all 9 parameters & 2.4 s & \\
+Adaptive Metropolis, 100\,000 iterations & 72 s & 1.5 million objectives \\
+NUTS, 1000 + 1000 & 141 s & 55\,842 gradients \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{Checked against pyPESTO and NUTS}
+\label{sec:samplevalid}
+
+A sampler is checked first where the answer is known: on a model linear in its parameters with Gaussian noise and
+Gaussian priors, whose posterior is Gaussian in closed form, the sample's means, standard deviations and tail
+probabilities match the exact ones to within Monte Carlo error, with tempering and without, and 95\% credible
+intervals hold the true parameters in 94.8\% of 1000 simulated data sets. A real problem has no closed form, so the
+next check is agreement with an established sampler: pyPESTO's adaptive parallel tempering
+\citep{ballnus2017}, the field's standard, on the Boehm problem of section~\ref{sec:sampleboehm}.
+
+\paragraph{The same posterior by construction.} pyPESTO sampled roadrunner\_nitro's own objective, wrapped as a
+pyPESTO objective, within the same bounds on the same scales; Boehm has no priors. Any difference is therefore a
+difference of the samplers, not of the simulators (pyPESTO's usual simulator, AMICI, is compared with
+roadrunner\_nitro separately: \code{benchmarks/petab\_gate.py} checks every simulation and log-likelihood of the
+PEtab collection against AMICI's). roadrunner\_nitro ran 4 chains of 200\,000 iterations at 6
+temperatures (175 s); pyPESTO ran 4 independent runs of 1\,000\,000 iterations, also at 6 temperatures (56 minutes
+each, on Theo, a second computer). A third sampler, NUTS (section~\ref{sec:nuts}), which shares nothing with the
+other two but the objective, ran 4 chains of 10\,000 draws (R-hat 1.0004, effective sample size at least 14\,000)
+as a referee. The script is \code{benchmarks/sample\_vs\_pypesto.py}; the results are in \code{benchmarks/results}.
+
+\begin{center}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabular}{lrrrrrrrrr}
+\toprule
+ & \multicolumn{3}{c}{median} & \multicolumn{3}{c}{standard deviation} & \multicolumn{3}{c}{97.5\% quantile} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}\cmidrule(lr){8-10}
+Parameter (log10) & ours & pyPESTO & NUTS & ours & pyPESTO & NUTS & ours & pyPESTO & NUTS \\
+\midrule
+\code{Epo\_degradation\_BaF3} & -1.561 & -1.561 & -1.561 & 0.086 & 0.085 & 0.086 & -1.391 & -1.399 & -1.393 \\
+\code{k\_exp\_hetero} & -4.250 & -4.246 & -4.255 & 0.553 & 0.529 & 0.540 & -3.050 & -3.102 & -3.037 \\
+\code{k\_exp\_homo} & -2.213 & -2.211 & -2.212 & 0.191 & 0.174 & 0.166 & -1.907 & -1.919 & -1.905 \\
+\code{k\_imp\_hetero} & -1.789 & -1.790 & -1.789 & 0.063 & 0.061 & 0.063 & -1.665 & -1.669 & -1.664 \\
+\code{k\_imp\_homo} & 2.805 & 2.792 & 2.777 & 1.326 & 1.291 & 1.315 & 4.895 & 4.886 & 4.884 \\
+\code{k\_phos} & 4.206 & 4.206 & 4.206 & 0.048 & 0.046 & 0.048 & 4.305 & 4.299 & 4.304 \\
+\code{sd\_pSTAT5A\_rel} & 0.636 & 0.634 & 0.636 & 0.095 & 0.092 & 0.095 & 0.839 & 0.829 & 0.839 \\
+\code{sd\_pSTAT5B\_rel} & 0.844 & 0.842 & 0.844 & 0.085 & 0.083 & 0.084 & 1.028 & 1.017 & 1.025 \\
+\code{sd\_rSTAT5A\_rel} & 0.519 & 0.519 & 0.522 & 0.083 & 0.082 & 0.085 & 0.702 & 0.694 & 0.705 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.9\textwidth]{sample_pypesto}
+\caption{The Boehm posterior from roadrunner\_nitro's sampler (filled) and pyPESTO's (outline), the same objective:
+each parameter's marginal on its log10 scale.}
+\label{fig:samplepypesto}
+\end{figure}
+
+\paragraph{What agrees.} The medians agree to the third decimal, and the marginals have the same shape: the largest
+Kolmogorov--Smirnov distance between them is 0.019 (figure~\ref{fig:samplepypesto}).
+
+\paragraph{A defect found.} The first comparison did not agree. roadrunner\_nitro's sample had tails that were too
+heavy: a standard deviation of \code{k\_exp\_homo} of 0.65 against 0.17, and the lower end of \code{k\_imp\_homo}'s
+interval at 1.5 against 2.7. NUTS sided with pyPESTO, and a closer look found the cause: the start transient of the
+chains that began at a poorer optimum, which Geweke's test does not see (section~\ref{sec:sampleboehm}). The
+automatic burn-in now also waits until every chain has reached the bulk of the posterior
+(section~\ref{sec:diagnostics}). This is what the comparison is for.
+
+\paragraph{What still differs, and why.} pyPESTO's marginals are about 3\% narrower in every parameter (the
+standard deviations above), so its tail quantiles sit a little inside the others. In units of Monte Carlo error that
+is still significant (up to 7 standard errors), so the comparison does not pass to the letter. Three things say the
+difference is pyPESTO's, not ours. NUTS agrees with roadrunner\_nitro's sampler, to 0.005 in every quantile. On the
+closed-form Gaussian both samplers are exact, so neither is wrong in general. And pyPESTO's spread is still growing
+at the end of its runs: in successive tenths of a run of 300\,000 iterations, its standard deviations rise from
+about 0.9 of NUTS's towards 1. Its adaptive Metropolis is still learning the long, curved directions of this
+posterior, and its error estimate, which assumes the run has settled, is too small. Run long enough, it heads to the
+same answer.
+
+\paragraph{Unresolved.} The standard deviations of \code{k\_exp\_homo} and \code{k\_exp\_hetero} are a little larger
+in roadrunner\_nitro's sample (0.191 and 0.553) than in NUTS's (0.166 and 0.540). About 1 draw in 2000 is far out
+in a long, nearly flat valley towards a bound, reached through the tempered chains. It may be posterior mass that
+only tempering finds, or an artefact; it moves no quantile.
+
+\section{Parameters that cannot be estimated}
+\label{sec:sloppy}
+
+Models in systems biology often have more parameters than can be estimated from the data: the fit is good along whole
+curves or surfaces in parameter space \citep{gutenkunst2007}. The profiles of such parameters stay below the
+threshold out to the bounds (section~\ref{sec:intervals}). The posterior then spreads along those curves to the
+bounds, and the sampler has to explore a long, thin, curved region in many dimensions. This is where MCMC takes
+days, and no sampler fixes it; \citet{ballnus2017} found the same across samplers and benchmark problems.
+
+\paragraph{An example.} The \citet{fujita2010} problem of the PEtab Benchmark Collection, a model of Akt signalling,
+has 19 estimated parameters. The best of 50 starts has objective $-14.49$; every profile stays open on at least one
+side. The Laplace approximation at the optimum lists 11 of the 19 as poorly determined, and \code{sample} warns
+about them before it starts. On 10 cores (the last run on a second computer, 12 cores):
+
+\begin{center}
+\begin{tabularx}{\textwidth}{L{0.24\textwidth}L{0.09\textwidth}L{0.14\textwidth}Y}
+\toprule
+Run & Time & Evaluations & Result \\
+\midrule
+Metropolis, 200\,000 iterations & 30 min & 3.7 million & not converged: R-hat 1.17--2.24, ESS 5--18, all 19
+  flagged, Geweke burn-in failed \\
+NUTS, 200 warm-up + 200 draws & 109 min & 0.77 million gradients & not converged: R-hat 1.00--2.20, 18 of 19
+  flagged; tree depth at its limit of 10, 33 divergences \\
+NUTS, 1000 warm-up + 2000 draws, \code{target\_accept=0.95} & 18.8 h & 8.1 million gradients & not converged:
+  R-hat 1.004--1.375 (13 of 19 below 1.03), 16 of 19 flagged; tree depth at its limit throughout, no divergences \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+NUTS does far better per draw: after 18.8 hours most parameters are close (R-hat below 1.03 for 13 of the 19, and
+three converged), and the raised \code{target\_accept} removed the divergences. But two parameters,
+\code{reaction\_6\_k1} and \code{reaction\_5\_k2}, are still far from it, and every trajectory reaches the limit of
+1024 steps, about a thousand gradient evaluations per draw: the region of good fits is long and curved in many
+directions at once. The sampler is working as it should;
+the problem is that most of the parameters cannot be estimated from the data, so the posterior is that long, curved
+region, out to the bounds. A run long enough to sample it is measured in many hours to days.
+
+What helps:
+
+\begin{itemize}
+  \item \textbf{Look first.} The Laplace list and the profiles show which parameters can be estimated from the data. They cost
+        seconds to minutes; a sampler that cannot converge costs hours.
+  \item \textbf{Fewer parameters.} Fix the parameters that cannot be estimated from the data at literature values,
+        or reparameterise (estimate a ratio that can be estimated instead of its two parts).
+  \item \textbf{Priors.} An informative prior on a parameter that cannot be estimated from the data closes the posterior along
+        that direction; the posterior is then honestly the prior there, and the chains converge.
+  \item \textbf{NUTS.} On a long curved region of good fits, NUTS moves much further per draw than a random walk.
+\end{itemize}
+
+\section{Continuing, stopping and saving a run}
+\label{sec:continue}
+
+\code{s.continue\_(n)} runs every chain $n$ more iterations from where it stopped and returns a new result over all
+the iterations so far; burn-in and diagnostics are recomputed. The random stream continues too, so the result is
+identical, to the last bit, to one run of the combined length. With the same seed a run gives the same samples
+whatever the number of threads.
+
+\code{callback(done, total, acceptance)} is called about 100 times during a run; returning \code{True} stops it, and
+the draws so far are kept (\code{s.cancelled} is true). \code{s.to\_json(path)} saves a result and
+\code{fit.SampleResult.from\_json(path)} reads it back (without the state needed to continue it).
+
+\section{From C}
+\label{sec:samplec}
+
+The C library (chapter~\ref{ch:capi}) has the same functions in \code{rrc\_fit.h}, in the same order: fit, then
+sample from the fit's optima.
+
+\begin{lstlisting}[language=C]
+FitResultHandle r = fitRun(p, NULL, NULL, NULL);          /* 1. the fit */
+RRVectorPtr x = fitGetBest(r, NULL);
+RRDoubleMatrixPtr lap = fitLaplace(p, x->Data, x->Count, 0.95, NULL);   /* 2. Laplace */
+
+FitSampleOptionsHandle o = fitCreateSampleOptions();
+fitSetSampleStartsFromFit(o, r);                          /* the chains start at the optima */
+fitSetSampleMethod(o, "nuts");                            /* or "metropolis", the default */
+FitSampleHandle s = fitSample(p, o, NULL, NULL);          /* 3. sample */
+RRDoubleMatrixPtr summary = fitGetSampleSummary(s);       /* mean, median, sd, lower, upper */
+RRDoubleMatrixPtr diag = fitGetSampleDiagnostics(s);      /* R-hat, ESS bulk and tail, flagged, determined */
+\end{lstlisting}
+
+\code{fitLaplace} gives one row per parameter, [value, standard deviation, lower, upper, determined], and
+\code{fitLaplaceCovariance} its covariance. Without starting points \code{fitSample} runs a multistart fit itself.
+Options are set by name with \code{fitSetSampleOption}: \code{"n"}, \code{"chains"}, \code{"temperatures"},
+\code{"burn\_in"}, \code{"seed"}, \code{"level"}, \code{"warmup"}, \code{"target\_accept"} and others, as in the
+table below. \code{fitGetSamples} returns the pooled draws, \code{fitGetSampleChain} one chain with its log posterior
+(for trace plots), \code{fitGetSampleChainStats} the acceptance and, for NUTS, divergences and tree depth;
+\code{fitContinueSample} runs more iterations from where a run stopped.
+
+Bands from the posterior (section~\ref{sec:posteriorbands}) use the prediction functions with the draws as the
+ensemble: a prediction of the outputs, then the rows of \code{fitGetSamples} (or an evenly spaced subset of them)
+as the members.
+
+\begin{lstlisting}[language=C]
+RRDoubleMatrixPtr d = fitGetSamples(s);                   /* draws x parameters */
+FitPredictionHandle pr = fitCreatePrediction(p, "c", NULL, 1, outs, nTimes, times);
+RRDoubleMatrixPtr cred = fitGetPredictionBandsEnsemble(pr, d->Data, d->RSize, d->CSize, 0.95, NULL);
+RRDoubleMatrixPtr pp = fitGetPredictionBandsEnsembleNoise(pr, d->Data, d->RSize, d->CSize, 0.95, 3, NULL);
+\end{lstlisting}
+
+Each row is [time, output index, median, lower, upper]. The second call adds the measurement noise, from the
+given seed (here 3): the posterior predictive band (outputs must be observables). The complete
+program, which checks that both samplers converge and that the predictive band holds the data, is
+\code{capi/examples/sample.c}.
+
+\section{Options}
+\label{sec:sampleoptions}
+
+\begin{center}
+\begin{tabularx}{\textwidth}{lL{0.2\textwidth}Y}
+\toprule
+Option & Default & Meaning \\
+\midrule
+\code{n} & 10\,000 (NUTS 1000) & iterations per chain (NUTS: recorded draws after warm-up) \\
+\code{chains} & 4 & independent chains; at least 2 for R-hat \\
+\code{start} & \code{None} & \code{None}: fit first and start at the optima; a \code{FitResult}, a point or a list of
+  points \\
+\code{method} & \code{'metropolis'} & or \code{'nuts'} \\
+\code{temperatures} & 6 & Metropolis: chains per tempering ladder; 1 turns tempering off \\
+\code{max\_temperature} & 1000 & Metropolis: the hottest temperature \\
+\code{proposal} & \code{'laplace'} & Metropolis: first proposals from the Laplace covariance, or \code{'adaptive'} \\
+\code{warmup} & 1000 & NUTS: tuning iterations, not recorded \\
+\code{target\_accept} & 0.8 & NUTS: acceptance the step size is tuned toward \\
+\code{max\_depth} & 10 & NUTS: at most $2^{\text{max\_depth}}$ steps per draw \\
+\code{burn\_in} & \code{'auto'} & Geweke's test and every chain in the bulk, or a number of iterations \\
+\code{thin} & 1 & keep every \code{thin}-th iteration \\
+\code{level}, \code{hpd} & 0.95, \code{False} & credible level; highest-density intervals \\
+\code{seed}, \code{threads} & 0, 0 & random seed; threads (0: all cores) \\
+\code{callback} & \code{None} & progress, and stopping \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\code{ModelFit.sample} takes \code{n}, \code{chains}, \code{seed}, \code{threads}, \code{level}, \code{hpd},
+\code{temperatures}, \code{burn\_in}, \code{callback}, \code{method} and \code{warmup}.
+
+\section{Which method to use}
+\label{sec:samplewhich}
+
+For the usual question, how precisely the data determine each parameter of an ODE model, \textbf{use profile
+likelihood first, the bootstrap as a check, and sampling only when the question needs it}. Where the data determine
+a parameter, the three give the same interval, and profiles get there fastest; where the data do not, only the
+profile says so plainly. The evidence follows.
+
+\paragraph{Three methods, each run to completion.} Profiles (95\%), a parametric bootstrap (1000 replicates) and
+adaptive Metropolis (4 chains, all started at the best fit, without tempering, run until R-hat was at most 1.01 and
+every parameter had an effective sample size of at least 100 per chain) were run without time limits on the three
+smallest problems of the PEtab Benchmark Collection, on Theo, a second computer with 12 threads
+(\code{benchmarks/compare\_methods.py}; results in \code{benchmarks/results}):
+
+\begin{center}
+\small
+\begin{tabular}{lrrrrr}
+\toprule
+Problem & Parameters & Fit (50 starts) & Profiles & Bootstrap & Metropolis \\
+\midrule
+Perelson et al.\ (1996) & 3 & 0.2 s & 0.1 s & 0.7 s & 1.2 s \\
+Salazar-Cavazos et al.\ (2020) & 6 & 130 s & 72 s & 43 min & 2 h 40 min \\
+Bertozzi et al.\ (2020) & 8 & 0.5 s & 0.4 s & 7.5 s & 3.3 s \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+On the two fast models every method takes seconds. On the slower one, where one simulation is costly, the
+difference is what matters: 72 seconds for the profiles against 43 minutes for the bootstrap and 2 hours 40 minutes
+(510\,000 iterations) for Metropolis. The Boehm problem of section~\ref{sec:sampleboehm} tells the same story:
+profiles of all nine parameters in 2.4 s, a converged sample in 72 s.
+
+\paragraph{What they say.} Some of the 95\% intervals (linear values):
+
+\begin{center}
+\small
+\begin{tabular}{llll}
+\toprule
+Parameter & Profile & Bootstrap & Metropolis \\
+\midrule
+Salazar-Cavazos \code{kdephosYN} & 0.0146 -- 0.0199 & 0.0153 -- 0.0205 & 0.0148 -- 0.0199 \\
+Salazar-Cavazos \code{kdephosY1068} & 0.165 -- open & 0.1 -- 100 & 0.238 -- 83.6 \\
+Bertozzi \code{I0\_NY} & 3040 -- 4260 & 3060 -- 4290 & 3050 -- 4340 \\
+Bertozzi \code{R0\_NY} & open -- open & 1.5 -- 5 & 1.54 -- 4.80 \\
+Bertozzi \code{R0\_CA} & open -- open & 3.26 -- 5 & 1.67 -- 4.86 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Where the profile is closed (\code{kdephosYN}, \code{I0\_NY}, and every parameter of Perelson's model) the three
+intervals agree to within a few per cent of their width; for the standard deviation of the measurement noise the
+bootstrap tends to run a little low and Metropolis a little high, for the reasons given in
+section~\ref{sec:samplevalid}. Where the profile is open (3 of the 6 parameters of Salazar-Cavazos's model, 5 of the
+8 of Bertozzi's, on at least one side), the data do not bound the parameter, and the profile says so. The bootstrap
+and Metropolis still report intervals that look like any other, but they run to the parameter's bounds (\code{R0}
+was given bounds 1.5 and 5), so they describe the bounds rather than the data, and they can disagree with each other
+(\code{R0\_CA}: 3.26 to 5 against 1.67 to 4.86). Read at face value they would mislead.
+
+\paragraph{Sampling is fragile.} A sample is only as good as its convergence, and each device that makes a sampler
+faster is also a way for it to go wrong, often silently. In the work behind this chapter: the standard burn-in test
+missed a start transient and inflated a standard deviation fourfold (section~\ref{sec:sampleboehm}); chains started at
+two optima of Perelson's model never met, so the run would not have converged however long it ran; pyPESTO's adaptive
+proposals were still growing after a million iterations, giving intervals about 3\% too narrow
+(section~\ref{sec:samplevalid}). Profiles and the bootstrap have few such settings, give the same result every time,
+and fail visibly: a profile that does not close, bootstrap fits that do not converge.
+
+\paragraph{Prior information does not need a sampler.} A rate constant measured independently, say $0.10 \pm 0.03$,
+enters a fit as a prior, which acts as one more data point (section~\ref{sec:priors}); the profiles then give
+intervals that include it. Where the data determine the parameter, a sample gives the same interval. Where they do
+not, a sample mostly shows the shape of the prior, which was known before.
+
+\paragraph{When sampling is worth its cost.}
+\begin{itemize}
+  \item \textbf{Hierarchical models.} The same pathway measured in 50 single cells: each cell has rate constants of
+        its own, all drawn from one population with a mean and a spread, and the question is often the population's
+        (how much does $k_1$ vary between cells?). A hierarchical model fits both levels together, each cell's
+        parameters and the population's, which means averaging over every cell's parameters: hard by optimization,
+        natural for a sampler. This is the case where sampling is the practical tool (roadrunner\_nitro does not fit
+        hierarchical models yet).
+  \item \textbf{Uncertainty of predictions.} A prediction, such as the curve at a time where nothing was measured,
+        depends on all the parameters together, including how they trade off: if $k_1$ and $k_2$ can only be high
+        together or low together, the prediction can be precise although neither parameter is. Its uncertainty needs
+        many parameter sets that fit the data, and the model run at each. A posterior sample is one source of such
+        sets (section~\ref{sec:posteriorbands}); a bootstrap ensemble is another (section~\ref{sec:bands}).
+\end{itemize}
+
+\paragraph{Costs at a glance.}
+
+\begin{center}
+\begin{tabularx}{\textwidth}{lL{0.2\textwidth}Y}
+\toprule
+Method & Cost & Use \\
+\midrule
+Laplace & seconds & a first look at the joint uncertainty; lists poorly determined parameters; misleading
+  for skewed or curved posteriors \\
+Metropolis & minutes to hours & posterior samples when the question needs them (above); tempering for several
+  separate regions of good fits \\
+NUTS & minutes to hours & one region, long, curved or strongly correlated; problems with many parameters \\
+Profiles & seconds to minutes & the first choice: confidence intervals, and which parameters can be estimated
+  from the data (section~\ref{sec:intervals}) \\
+Bootstrap & minutes & a check of the profile intervals; prediction bands (section~\ref{sec:intervals}) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\paragraph{Further reading.} \citet{gelman2013} for Bayesian analysis in general; \citet{betancourt2017} for
+Hamiltonian Monte Carlo; \citet{ballnus2017} for MCMC on ODE models in systems biology.

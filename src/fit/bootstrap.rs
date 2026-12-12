@@ -5,6 +5,12 @@
 //!   times in the objective (weights; the model is never rebuilt).
 //! - Parametric: each replicate is data simulated from the fit at theta with its noise model, the noise drawn on
 //!   the observable's transformed scale (normal or Laplace with the measurement's sigma).
+//! - Residual: each replicate is the fit at theta plus the fit's own residuals, drawn with replacement. The residuals
+//!   are standardized first (divided by each measurement's sigma, on the observable's transformed scale), so that
+//!   measurements with different errors share one pool, centred on 0 and scaled by sqrt(n / (n - k)), n measurements
+//!   and k free parameters (fitted residuals are a little smaller than the errors they estimate); a drawn residual is
+//!   multiplied back by the sigma of the measurement it goes to. The shape of the noise is the data's own, not
+//!   assumed normal; the design (times, conditions) stays fixed.
 //!
 //! Each replicate is one local fit warm-started from theta (trust-region least squares or L-BFGS-B, as `fit`).
 //! Replicates run in parallel, each with its own seeded random stream, so a given seed gives the same result, to
@@ -20,17 +26,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind { Nonparametric, Parametric }
+pub enum Kind { Nonparametric, Parametric, Residual }
 
 impl Kind {
     pub fn parse(s: &str) -> Result<Kind, String> {
         match s.trim().to_ascii_lowercase().as_str() {
             "nonparametric" | "resample" => Ok(Kind::Nonparametric),
             "parametric" | "simulate" => Ok(Kind::Parametric),
-            _ => Err(format!("unknown bootstrap kind '{s}' (nonparametric, parametric)")),
+            "residual" | "residuals" => Ok(Kind::Residual),
+            _ => Err(format!("unknown bootstrap kind '{s}' (parametric, residual, nonparametric)")),
         }
     }
-    pub fn name(self) -> &'static str { match self { Kind::Nonparametric => "nonparametric", Kind::Parametric => "parametric" } }
+    pub fn name(self) -> &'static str {
+        match self { Kind::Nonparametric => "nonparametric", Kind::Parametric => "parametric", Kind::Residual => "residual" }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -104,6 +113,29 @@ impl Cost for Wrap<'_> {
     fn cancel(&self, _nfev: usize, _best: f64) -> bool { self.stop.load(Ordering::Relaxed) }
 }
 
+/// Refit p to other data (values and weights, as a bootstrap replicate has them) from theta with the local method:
+/// the end point and its objective on that data (NaN if the refit failed). For callers that resample the data
+/// themselves, such as a bootstrap of the choice between several models, where every model must see the same
+/// resample.
+pub fn refit(p: &Problem, theta: &[f64], d: &Data, method: Method) -> Result<(Vec<f64>, f64), String> {
+    let n = p.n_free();
+    if theta.len() != n { return Err(format!("expected {n} parameter values, got {}", theta.len())); }
+    if d.values.len() != p.measurements.len() || d.weights.len() != p.measurements.len() { return Err("the data do not match the measurements".into()); }
+    let local = method.resolve(p)?;
+    let (lb, ub) = p.bounds();
+    let x0: Vec<f64> = theta.iter().enumerate().map(|(i, &v)| v.clamp(lb[i], ub[i])).collect();
+    let stop = AtomicBool::new(false);
+    let w = Wrap { p, d, stop: &stop };
+    let t = run_local(&w, local, &x0, &lb, &ub, &TrfOptions::default(), &LbfgsbOptions::default());
+    let nllh = match local {
+        Local::Lbfgsb => t.f,
+        _ if t.status == Status::Failed => f64::NAN,
+        Local::NelderMead => t.f,
+        Local::Trf | Local::Lm => p.evaluate_data(&t.x, false, false, Some(d)).map_or(f64::NAN, |e| e.nllh),
+    };
+    Ok((t.x, nllh))
+}
+
 /// Quantile q of sorted values (linear interpolation between order statistics).
 fn quantile(v: &[f64], q: f64) -> f64 {
     if v.is_empty() { return f64::NAN; }
@@ -123,9 +155,20 @@ pub fn bootstrap(p: &Problem, theta: &[f64], o: &BootstrapOptions, progress: Opt
     let (lb, ub) = p.bounds();
     let x0: Vec<f64> = theta.iter().enumerate().map(|(i, &v)| v.clamp(lb[i], ub[i])).collect();
     let nm = p.measurements.len();
-    // the fitted observables and noise, for parametric replicates
-    let (y, sig) = if o.kind == Kind::Parametric { p.predict(&x0)? } else { (vec![], vec![]) };
+    // the fitted observables and noise, for parametric and residual replicates
+    let (y, sig) = if o.kind != Kind::Nonparametric { p.predict(&x0)? } else { (vec![], vec![]) };
     let obs_of: Vec<usize> = p.measurements.iter().map(|m| p.observables.iter().position(|ob| ob.id == m.observable).unwrap()).collect();
+    // residual replicates: the fit's standardized residuals, centred and scaled for the k fitted parameters
+    let pool: Vec<f64> = if o.kind == Kind::Residual {
+        let z: Vec<f64> = (0..nm).map(|q| {
+            let t = p.observables[obs_of[q]].transform;
+            (t.scale(p.measurements[q].value) - t.scale(y[q])) / sig[q]
+        }).filter(|v| v.is_finite()).collect();
+        if z.len() <= n { return Err(format!("a residual bootstrap needs more measurements ({}) than parameters ({n})", z.len())); }
+        let mean = z.iter().sum::<f64>() / z.len() as f64;
+        let c = (z.len() as f64 / (z.len() - n) as f64).sqrt();
+        z.iter().map(|v| (v - mean) * c).collect()
+    } else { vec![] };
     let stop = AtomicBool::new(false);
     let done = Mutex::new((0usize, f64::INFINITY));
     let run = || -> Vec<Replicate> {
@@ -138,6 +181,14 @@ pub fn bootstrap(p: &Problem, theta: &[f64], o: &BootstrapOptions, progress: Opt
                     for _ in 0..nm { w[(r.next_u64() % nm as u64) as usize] += 1.0; }
                     Data { values: p.measurements.iter().map(|m| m.value).collect(), weights: w }
                 }
+                Kind::Residual => Data {
+                    values: (0..nm).map(|q| {
+                        let t = p.observables[obs_of[q]].transform;
+                        let e = pool[(r.next_u64() % pool.len() as u64) as usize];
+                        t.unscale(t.scale(y[q]) + sig[q] * e)
+                    }).collect(),
+                    weights: vec![1.0; nm],
+                },
                 Kind::Parametric => Data {
                     values: (0..nm).map(|q| {
                         let ob = &p.observables[obs_of[q]];

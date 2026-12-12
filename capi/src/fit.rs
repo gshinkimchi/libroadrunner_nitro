@@ -4,7 +4,7 @@ use crate::api::{inst, run, st};
 use crate::types::*;
 use libc::{c_char, c_int, c_void};
 use roadrunner_nitro::fit::trf::Status;
-use roadrunner_nitro::fit::{bootstrap, fisher, fit, petab, profile, Bootstrap, BootstrapOptions, End, Kind, Method, Prior, FitOptions, FitResult, Global, LazyProblem, ProfileOptions, Profiles, Measurement, Noise, ObservableDef, ParamDef, Problem, ProblemDef, Scale, Value, PredPoint, Prediction};
+use roadrunner_nitro::fit::{bootstrap, fisher, fit, interval_multiplier, laplace, petab, profile, sample, Sampler, SampleOptions, SampleProgress, Samples, Bootstrap, BootstrapOptions, End, Kind, Method, Prior, FitOptions, FitResult, Global, LazyProblem, ProfileOptions, Profiles, Measurement, Noise, ObservableDef, ParamDef, Problem, ProblemDef, Scale, Value, PredPoint, Prediction};
 use std::ptr::null_mut;
 
 type R<T> = Result<T, String>;
@@ -624,6 +624,21 @@ pub unsafe extern "C" fn fitGetPredictionBandsEnsemble(h: FitPredictionHandle, t
 }
 
 #[no_mangle]
+pub unsafe extern "C" fn fitGetPredictionBandsEnsembleNoise(h: FitPredictionHandle, thetas: *const f64, members: c_int, n: c_int,
+                                                            level: f64, seed: u64, numFailed: *mut c_int) -> *mut RRDoubleMatrix {
+    run(null_mut(), || {
+        let h = pred(h)?;
+        if n as usize != h.p.n_free() { return Err(format!("expected {} parameter values per member, got {n}", h.p.n_free())); }
+        let t = doubles(thetas, members.saturating_mul(n))?;
+        let (b, failed) = h.p.ensemble_noise(&t, level, seed)?;
+        if !numFailed.is_null() { *numFailed = failed as c_int; }
+        let data: Vec<f64> = b.iter().enumerate()
+            .flat_map(|(k, r)| [h.times[k / h.nout], (k % h.nout) as f64, r[0], r[1], r[2]]).collect();
+        Ok(matrix(b.len(), 5, &data))
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn fitFreePrediction(h: FitPredictionHandle) -> bool {
     run(false, || { if !h.is_null() { drop(Box::from_raw(h as *mut Pred)); } Ok(true) })
 }
@@ -652,6 +667,265 @@ pub unsafe extern "C" fn fitFisherCovariance(p: FitProblemHandle, theta_: *const
         let k = f.x.len();
         Ok(matrix(k, k, &f.cov))
     })
+}
+
+// ---------------------------------------------------------------- the Laplace approximation and posterior sampling
+
+pub type FitSampleOptionsHandle = *mut c_void;
+pub type FitSampleHandle = *mut c_void;
+
+#[no_mangle]
+pub unsafe extern "C" fn fitLaplace(p: FitProblemHandle, theta_: *const f64, n: c_int, level: f64, positiveDefinite: *mut c_int) -> *mut RRDoubleMatrix {
+    run(null_mut(), || {
+        let q = prob(p)?.get()?;
+        let l = laplace(q, &theta(q, theta_, n)?)?;
+        if !(level > 0.0 && level < 1.0) { return Err("level must be between 0 and 1".into()); }
+        if !positiveDefinite.is_null() { *positiveDefinite = l.positive_definite as c_int; }
+        let z = interval_multiplier(level, None);
+        let (lb, ub) = q.bounds();
+        let data: Vec<f64> = (0..l.x.len()).flat_map(|i| {
+            [l.x[i], l.sd[i], (l.x[i] - z * l.sd[i]).max(lb[i]), (l.x[i] + z * l.sd[i]).min(ub[i]), l.determined[i] as u8 as f64]
+        }).collect();
+        Ok(matrix(l.x.len(), 5, &data))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fitLaplaceCovariance(p: FitProblemHandle, theta_: *const f64, n: c_int) -> *mut RRDoubleMatrix {
+    run(null_mut(), || {
+        let q = prob(p)?.get()?;
+        let l = laplace(q, &theta(q, theta_, n)?)?;
+        Ok(matrix(l.x.len(), l.x.len(), &l.cov))
+    })
+}
+
+/// Sampling options: the core's, whether n was set (else the method's default), whether to use the Laplace
+/// approximation at the first start, and the starting points (empty: fit first).
+struct SOpts { o: SampleOptions, n_set: bool, laplace: bool }
+
+/// A sampling run, its options (to continue it), and per parameter whether the Laplace approximation found it
+/// determined (all true without one).
+struct SampleRes { s: Samples, o: SampleOptions, determined: Vec<bool> }
+
+unsafe fn sopts<'a>(h: FitSampleOptionsHandle) -> R<&'a mut SOpts> { (h as *mut SOpts).as_mut().ok_or_else(|| "NULL sample options handle".to_string()) }
+unsafe fn sres<'a>(h: FitSampleHandle) -> R<&'a SampleRes> { (h as *const SampleRes).as_ref().ok_or_else(|| "NULL sample result handle".to_string()) }
+
+/// The starting points a fit gives: its distinct optima within 10 log-likelihood units of the best, best first (as
+/// Python's Problem.sample).
+fn starts_of(r: &FitResult) -> R<Vec<Vec<f64>>> {
+    let ok: Vec<_> = r.starts.iter().filter(|s| s.nllh.is_finite()).collect();
+    let best = ok.first().ok_or_else(|| "the fit found no point to start from".to_string())?.nllh;
+    let mut pts: Vec<Vec<f64>> = vec![];
+    for s in ok {
+        if s.nllh > best + 10.0 { break; }
+        if pts.iter().all(|y| s.x.iter().zip(y).any(|(a, b)| (a - b).abs() > 1e-6)) { pts.push(s.x.clone()); }
+    }
+    Ok(pts)
+}
+
+#[no_mangle]
+pub extern "C" fn fitCreateSampleOptions() -> FitSampleOptionsHandle {
+    run(null_mut(), || Ok(boxed(SOpts { o: SampleOptions::default(), n_set: false, laplace: true })))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fitSetSampleOption(o: FitSampleOptionsHandle, name: *const c_char, value: f64) -> bool {
+    run(false, || {
+        let s = sopts(o)?;
+        let name = st(name)?;
+        let count = |what: &str, min: usize| -> R<usize> {
+            if value >= min as f64 && value.fract() == 0.0 && value < 1e15 { Ok(value as usize) } else { Err(format!("{what} must be a whole number >= {min}")) }
+        };
+        match name.as_str() {
+            "n" => { s.o.n = count("n", 1)?; s.n_set = true }
+            "chains" => s.o.chains = count("chains", 1)?,
+            "temperatures" => s.o.temperatures = count("temperatures", 1)?,
+            "max_temperature" => { if !(value > 1.0) { return Err("max_temperature must be > 1".into()); } s.o.max_temperature = value }
+            "burn_in" => s.o.burn_in = if value < 0.0 { None } else { Some(count("burn_in", 0)?) },
+            "thin" => s.o.thin = count("thin", 1)?,
+            "seed" => s.o.seed = count("seed", 0)? as u64,
+            "threads" => s.o.threads = count("threads", 0)?,
+            "level" => { if !(value > 0.0 && value < 1.0) { return Err("level must be between 0 and 1".into()); } s.o.level = value }
+            "hpd" => s.o.hpd = value != 0.0,
+            "warmup" => s.o.warmup = count("warmup", 0)?,
+            "max_depth" => s.o.max_depth = count("max_depth", 1)?,
+            "target_accept" => { if !(value > 0.0 && value < 1.0) { return Err("target_accept must be between 0 and 1".into()); } s.o.target_accept = value }
+            "laplace" => s.laplace = value != 0.0,
+            _ => return Err(format!("unknown sample option '{name}' (n, chains, temperatures, max_temperature, burn_in, thin, seed, threads, level, hpd, warmup, max_depth, target_accept, laplace)")),
+        }
+        Ok(true)
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fitSetSampleMethod(o: FitSampleOptionsHandle, method: *const c_char) -> bool {
+    run(false, || {
+        let s = sopts(o)?;
+        s.o.sampler = if method.is_null() { Sampler::Metropolis } else { Sampler::parse(&st(method)?)? };
+        Ok(true)
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fitSetSampleStarts(o: FitSampleOptionsHandle, thetas: *const f64, nStarts: c_int, n: c_int) -> bool {
+    run(false, || {
+        let s = sopts(o)?;
+        if nStarts < 0 || n < 0 { return Err("nStarts and n must be >= 0".into()); }
+        let all = doubles(thetas, nStarts * n)?;
+        s.o.start = if n == 0 { vec![] } else { all.chunks(n as usize).map(|c| c.to_vec()).collect() };
+        Ok(true)
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fitSetSampleStartsFromFit(o: FitSampleOptionsHandle, r: FitResultHandle) -> bool {
+    run(false, || {
+        let pts = starts_of(&res(r)?.r)?;
+        sopts(o)?.o.start = pts;
+        Ok(true)
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fitFreeSampleOptions(o: FitSampleOptionsHandle) -> bool {
+    run(false, || { if !o.is_null() { drop(Box::from_raw(o as *mut SOpts)); } Ok(true) })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fitSample(p: FitProblemHandle, o: FitSampleOptionsHandle, callback: FitProgressCallback, user: *mut c_void) -> FitSampleHandle {
+    run(null_mut(), || {
+        let q = prob(p)?.get()?;
+        let def = SOpts { o: SampleOptions::default(), n_set: false, laplace: true };
+        let s = if o.is_null() { &def } else { &*sopts(o)? };
+        let mut so = s.o.clone();
+        if !s.n_set && so.sampler == Sampler::Nuts { so.n = 1000; }
+        if so.start.is_empty() {
+            let fo = FitOptions { seed: so.seed, threads: so.threads, ..Default::default() };
+            so.start = starts_of(&fit(q, &fo, None)?)?;
+        }
+        let d = q.n_free();
+        if let Some(bad) = so.start.iter().find(|x| x.len() != d) { return Err(format!("a starting point has {} values, the problem {d} free parameters", bad.len())); }
+        let mut determined = vec![true; d];
+        if s.laplace {
+            if let Ok(l) = laplace(q, &so.start[0]) { so.cov = Some(l.cov); determined = l.determined; }
+        }
+        let cb = callback.map(|f| Cb { f, user });
+        let progress = |done: usize, total: usize, acc: f64| -> bool {
+            let c = cb.as_ref().unwrap();
+            unsafe { (c.f)(done as c_int, total as c_int, acc, c.user) != 0 }
+        };
+        let r = sample(q, &so, None, cb.is_some().then_some(&progress as SampleProgress))?;
+        so.start = vec![];
+        Ok(boxed(SampleRes { s: r, o: so, determined }))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fitContinueSample(p: FitProblemHandle, h: FitSampleHandle, n: c_int, callback: FitProgressCallback, user: *mut c_void) -> FitSampleHandle {
+    run(null_mut(), || {
+        let q = prob(p)?.get()?;
+        let r = sres(h)?;
+        if q.n_free() != r.s.ids.len() || q.free_ids() != r.s.ids { return Err("the problem is not the one this run sampled".into()); }
+        if n < 1 { return Err("n must be >= 1".into()); }
+        let mut so = r.o.clone();
+        so.n = n as usize;
+        let cb = callback.map(|f| Cb { f, user });
+        let progress = |done: usize, total: usize, acc: f64| -> bool {
+            let c = cb.as_ref().unwrap();
+            unsafe { (c.f)(done as c_int, total as c_int, acc, c.user) != 0 }
+        };
+        let s = sample(q, &so, Some(r.s.state.clone()), cb.is_some().then_some(&progress as SampleProgress))?;
+        Ok(boxed(SampleRes { s, o: so, determined: r.determined.clone() }))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fitGetSampleInfo(h: FitSampleHandle, chains: *mut c_int, draws: *mut c_int, burnIn: *mut c_int,
+                                          burnInFailed: *mut c_int, cancelled: *mut c_int, evaluations: *mut f64) -> bool {
+    run(false, || {
+        let r = sres(h)?;
+        let d = r.s.ids.len();
+        if !chains.is_null() { *chains = r.s.state.draws.len() as c_int; }
+        if !draws.is_null() { *draws = (r.s.state.draws[0].len() / d) as c_int; }
+        if !burnIn.is_null() { *burnIn = r.s.burn_in as c_int; }
+        if !burnInFailed.is_null() { *burnInFailed = r.s.burn_in_failed as c_int; }
+        if !cancelled.is_null() { *cancelled = r.s.cancelled as c_int; }
+        if !evaluations.is_null() { *evaluations = r.s.state.evaluations as f64; }
+        Ok(true)
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fitGetSamples(h: FitSampleHandle) -> *mut RRDoubleMatrix {
+    run(null_mut(), || {
+        let r = sres(h)?;
+        let d = r.s.ids.len();
+        let data: Vec<f64> = (0..r.s.state.draws.len()).flat_map(|c| r.s.chain(c).iter().copied()).collect();
+        Ok(matrix(data.len() / d, d, &data))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fitGetSampleChain(h: FitSampleHandle, c: c_int) -> *mut RRDoubleMatrix {
+    run(null_mut(), || {
+        let r = sres(h)?;
+        let d = r.s.ids.len();
+        let nc = r.s.state.draws.len();
+        if c < 0 || c as usize >= nc { return Err(format!("chain {c} out of range (0..{})", nc.saturating_sub(1))); }
+        let (dr, lp) = (&r.s.state.draws[c as usize], &r.s.state.logpost[c as usize]);
+        let data: Vec<f64> = (0..lp.len()).flat_map(|t| std::iter::once(lp[t]).chain(dr[t * d..(t + 1) * d].iter().copied())).collect();
+        Ok(matrix(lp.len(), 1 + d, &data))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fitGetSampleSummary(h: FitSampleHandle) -> *mut RRDoubleMatrix {
+    run(null_mut(), || {
+        let r = sres(h)?;
+        let data: Vec<f64> = r.s.summary.iter().flat_map(|u| [u.mean, u.median, u.sd, u.lower, u.upper]).collect();
+        Ok(matrix(r.s.summary.len(), 5, &data))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fitGetSampleDiagnostics(h: FitSampleHandle) -> *mut RRDoubleMatrix {
+    run(null_mut(), || {
+        let r = sres(h)?;
+        let flagged = r.s.flagged();
+        let data: Vec<f64> = r.s.summary.iter().enumerate().flat_map(|(i, u)| {
+            [u.rhat, u.ess_bulk, u.ess_tail, flagged.contains(&i) as u8 as f64, r.determined[i] as u8 as f64]
+        }).collect();
+        Ok(matrix(r.s.summary.len(), 5, &data))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fitGetSampleChainStats(h: FitSampleHandle) -> *mut RRDoubleMatrix {
+    run(null_mut(), || {
+        let r = sres(h)?;
+        let nc = r.s.acceptance.len();
+        let nuts = !r.s.divergences.is_empty();
+        let data: Vec<f64> = (0..nc).flat_map(|c| {
+            if nuts { [r.s.acceptance[c], r.s.divergences[c] as f64, r.s.step_size[c], r.s.mean_tree_depth[c]] }
+            else { [r.s.acceptance[c], f64::NAN, f64::NAN, f64::NAN] }
+        }).collect();
+        Ok(matrix(nc, 4, &data))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fitGetSampleSwapRates(h: FitSampleHandle) -> *mut RRDoubleMatrix {
+    run(null_mut(), || {
+        let r = sres(h)?;
+        let sw = &r.s.state.swap_rate;
+        let k = sw.first().map_or(0, |v| v.len());
+        Ok(matrix(sw.len(), k, &sw.concat()))
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn fitFreeSampleResult(h: FitSampleHandle) -> bool {
+    run(false, || { if !h.is_null() { drop(Box::from_raw(h as *mut SampleRes)); } Ok(true) })
 }
 
 #[cfg(test)]
@@ -926,6 +1200,76 @@ mod tests {
             fitFreeOptions(o);
             let (tight, loose) = (total_nfev(None), total_nfev(Some(1e-1)));
             assert!(loose < tight, "loose {loose} tight {tight}");
+            assert!(fitFreeProblem(p));
+        }
+    }
+
+    /// Laplace, sampling from the fit's optima (Metropolis and NUTS), the getters, continuing a run.
+    #[test]
+    fn laplace_and_sampling() {
+        unsafe {
+            let p = build();
+            let r = fitRun(p, null_mut(), None, null_mut());
+            assert!(!r.is_null(), "{}", err());
+            let best = vec_of(fitGetBest(r, null_mut()));
+            let mut pd = 0;
+            let (n, k, lap) = mat_of(fitLaplace(p, best.as_ptr(), 4, 0.95, &mut pd));
+            assert_eq!((n, k, pd), (4, 5, 1));
+            assert!((0..4).all(|i| lap[i * 5 + 4] == 1.0 && lap[i * 5 + 2] < lap[i * 5] && lap[i * 5] < lap[i * 5 + 3]));
+            assert_eq!(mat_of(fitLaplaceCovariance(p, best.as_ptr(), 4)).0, 4);
+
+            let o = fitCreateSampleOptions();
+            for (name, v) in [("n", 1000.0), ("chains", 2.0), ("temperatures", 2.0), ("seed", 1.0)] {
+                assert!(fitSetSampleOption(o, c(name).as_ptr(), v), "{}", err());
+            }
+            assert!(fitSetSampleStartsFromFit(o, r));
+            let s = fitSample(p, o, None, null_mut());
+            assert!(!s.is_null(), "{}", err());
+            let (mut nc, mut nd, mut b, mut bf, mut cn, mut ev) = (0, 0, 0, 0, 0, 0.0);
+            assert!(fitGetSampleInfo(s, &mut nc, &mut nd, &mut b, &mut bf, &mut cn, &mut ev));
+            assert_eq!((nc, nd, cn), (2, 1000, 0));
+            assert!(ev > 0.0);
+            let (rows, cols, _) = mat_of(fitGetSamples(s));
+            assert_eq!((rows, cols), (2 * (1000 - b as usize), 4));
+            let (rows, cols, ch) = mat_of(fitGetSampleChain(s, 1));
+            assert_eq!((rows, cols), (1000, 5));
+            assert!(ch.iter().all(|v| v.is_finite()));
+            let (_, _, su) = mat_of(fitGetSampleSummary(s));
+            assert!((su[1] - 0.4f64.log10()).abs() < 0.02, "k1 median {}", su[1]); // data made with k1 = 0.4
+            assert!(su[3] < su[1] && su[1] < su[4]);
+            let (n, k, dg) = mat_of(fitGetSampleDiagnostics(s));
+            assert_eq!((n, k), (4, 5));
+            assert!((0..4).all(|i| dg[i * 5] > 0.9 && dg[i * 5 + 4] == 1.0));
+            let (n, k, cs) = mat_of(fitGetSampleChainStats(s));
+            assert_eq!((n, k), (2, 4));
+            assert!(cs[0] > 0.0 && cs[1].is_nan());
+            let (n, k, _) = mat_of(fitGetSampleSwapRates(s));
+            assert_eq!((n, k), (2, 1));
+            assert!(fitGetSampleChain(s, 2).is_null());
+
+            // 600 then 400 more equals one run of 1000
+            assert!(fitSetSampleOption(o, c("n").as_ptr(), 600.0));
+            let a = fitSample(p, o, None, null_mut());
+            let a2 = fitContinueSample(p, a, 400, None, null_mut());
+            assert!(!a2.is_null(), "{}", err());
+            assert_eq!(mat_of(fitGetSampleChain(a2, 0)).2, mat_of(fitGetSampleChain(s, 0)).2);
+
+            // NUTS
+            assert!(fitSetSampleMethod(o, c("nuts").as_ptr()));
+            assert!(fitSetSampleOption(o, c("n").as_ptr(), 200.0));
+            assert!(fitSetSampleOption(o, c("warmup").as_ptr(), 200.0));
+            let u = fitSample(p, o, None, null_mut());
+            assert!(!u.is_null(), "{}", err());
+            let (_, _, cs) = mat_of(fitGetSampleChainStats(u));
+            assert!(cs[1] >= 0.0 && cs[2] > 0.0 && cs[3] >= 1.0);
+            let (_, _, su) = mat_of(fitGetSampleSummary(u));
+            assert!((su[1] - 0.4f64.log10()).abs() < 0.02, "NUTS k1 median {}", su[1]);
+
+            assert!(!fitSetSampleOption(o, c("nonsense").as_ptr(), 1.0));
+            assert!(err().contains("unknown sample option"));
+            for h in [s, a, a2, u] { assert!(fitFreeSampleResult(h)); }
+            assert!(fitFreeSampleOptions(o));
+            assert!(fitFreeResult(r));
             assert!(fitFreeProblem(p));
         }
     }

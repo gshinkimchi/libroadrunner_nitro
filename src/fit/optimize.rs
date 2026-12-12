@@ -364,9 +364,18 @@ pub struct Fisher {
     pub identifiable: Vec<bool>,
 }
 
+/// Wald intervals at confidence `level` (e.g. 0.95), with the normal multiplier (1.96 at 95%): right when the
+/// measurement errors are known. See `fisher_dof` for errors estimated from the same data.
+pub fn fisher(p: &Problem, theta: &[f64], level: f64) -> Result<Fisher, String> { fisher_dof(p, theta, level, None) }
+
+/// As `fisher`, but with `dof` degrees of freedom the multiplier is Student's t quantile instead of the normal one:
+/// the right choice when the measurement error was estimated from the same data, with `dof` = measurements less
+/// estimated parameters (an error estimated from few points is uncertain itself, and the normal multiplier then
+/// gives intervals that are too narrow). The covariance, sd and correlations are the same either way.
+///
 /// Wald intervals at confidence `level` (e.g. 0.95). A parameter with a sizeable component along a direction
 /// of near-zero curvature (eigenvalue below 1e-10 of the largest) is reported as not identifiable.
-pub fn fisher(p: &Problem, theta: &[f64], level: f64) -> Result<Fisher, String> {
+pub fn fisher_dof(p: &Problem, theta: &[f64], level: f64, dof: Option<f64>) -> Result<Fisher, String> {
     if !p.least_squares {
         return Err("Fisher intervals need a least-squares problem (normal noise that depends on no estimated parameter and \
                     no state, and only normal or uniform priors): use the profile or the bootstrap instead".into());
@@ -391,7 +400,7 @@ pub fn fisher(p: &Problem, theta: &[f64], level: f64) -> Result<Fisher, String> 
             for i in 0..n { if v[i].abs() > 1e-3 { identifiable[i] = false; } }
         }
     }
-    let z = normal_quantile(0.5 + level / 2.0);
+    let z = interval_multiplier(level, dof);
     let sd: Vec<f64> = (0..n).map(|i| if identifiable[i] { cov[(i, i)].max(0.0).sqrt() } else { f64::INFINITY }).collect();
     let corr = (0..n * n).map(|q| {
         let (a, b) = (q / n, q % n);
@@ -402,6 +411,81 @@ pub fn fisher(p: &Problem, theta: &[f64], level: f64) -> Result<Fisher, String> 
         lower: (0..n).map(|i| theta[i] - z * sd[i]).collect(), upper: (0..n).map(|i| theta[i] + z * sd[i]).collect(),
         sd, corr, identifiable,
     })
+}
+
+/// The multiplier of a two-sided interval at confidence `level`: the normal quantile (1.96 at 95%) when the
+/// measurement errors are known (`dof` None), Student's t with `dof` degrees of freedom when they were estimated
+/// from the same data (2.26 at 95% for 9; it approaches 1.96 as `dof` grows). A `dof` of 0 or less (no more data
+/// than parameters) gives NaN: there is then no estimate of the error to base an interval on.
+pub fn interval_multiplier(level: f64, dof: Option<f64>) -> f64 {
+    let p = 0.5 + level / 2.0;
+    match dof { None => normal_quantile(p), Some(d) => t_quantile(p, d) }
+}
+
+/// Student's t quantile with `df` degrees of freedom: closed forms for 1 and 2, otherwise Newton's method on the t
+/// distribution function, started from a Cornish-Fisher expansion (~1e-13). NaN unless 0 < p < 1 and df > 0.
+pub fn t_quantile(p: f64, df: f64) -> f64 {
+    if !(p > 0.0 && p < 1.0) || !(df > 0.0) { return f64::NAN; }
+    if p < 0.5 { return -t_quantile(1.0 - p, df); }
+    if p == 0.5 { return 0.0; }
+    if !df.is_finite() || df > 1e7 { return normal_quantile(p); }
+    if df == 1.0 { return (std::f64::consts::PI * (p - 0.5)).tan(); }
+    if df == 2.0 { return (2.0 * p - 1.0) / (2.0 * p * (1.0 - p)).sqrt(); }
+    let z = normal_quantile(p);
+    let (z3, z5, z7) = (z.powi(3), z.powi(5), z.powi(7));
+    let mut x = z + (z3 + z) / (4.0 * df) + (5.0 * z5 + 16.0 * z3 + 3.0 * z) / (96.0 * df * df)
+        + (3.0 * z7 + 19.0 * z5 + 17.0 * z3 - 15.0 * z) / (384.0 * df.powi(3));
+    let lnc = super::problem::ln_gamma(0.5 * (df + 1.0)) - super::problem::ln_gamma(0.5 * df) - 0.5 * (df * std::f64::consts::PI).ln();
+    for _ in 0..60 {
+        let f = t_cdf(x, df) - p;
+        let pdf = (lnc - 0.5 * (df + 1.0) * (1.0 + x * x / df).ln()).exp();
+        let step = f / pdf;
+        x -= step;
+        if step.abs() <= 1e-14 * x.abs().max(1.0) { break; }
+    }
+    x
+}
+
+/// Student's t distribution function with `df` degrees of freedom.
+fn t_cdf(x: f64, df: f64) -> f64 {
+    let tail = 0.5 * inc_beta(df / (df + x * x), 0.5 * df, 0.5);
+    if x >= 0.0 { 1.0 - tail } else { tail }
+}
+
+/// The regularized incomplete beta function I_x(a, b), by its continued fraction (modified Lentz).
+fn inc_beta(x: f64, a: f64, b: f64) -> f64 {
+    if x <= 0.0 { return 0.0; }
+    if x >= 1.0 { return 1.0; }
+    use super::problem::ln_gamma;
+    let front = (ln_gamma(a + b) - ln_gamma(a) - ln_gamma(b) + a * x.ln() + b * (1.0 - x).ln()).exp();
+    if x < (a + 1.0) / (a + b + 2.0) { front * beta_cf(x, a, b) / a } else { 1.0 - front * beta_cf(1.0 - x, b, a) / b }
+}
+
+fn beta_cf(x: f64, a: f64, b: f64) -> f64 {
+    const TINY: f64 = 1e-300;
+    let (qab, qap, qam) = (a + b, a + 1.0, a - 1.0);
+    let mut c = 1.0;
+    let mut d = 1.0 - qab * x / qap;
+    if d.abs() < TINY { d = TINY; }
+    d = 1.0 / d;
+    let mut h = d;
+    for m in 1..400 {
+        let m = m as f64;
+        let m2 = 2.0 * m;
+        let aa = m * (b - m) * x / ((qam + m2) * (a + m2));
+        d = 1.0 + aa * d; if d.abs() < TINY { d = TINY; }
+        c = 1.0 + aa / c; if c.abs() < TINY { c = TINY; }
+        d = 1.0 / d;
+        h *= d * c;
+        let aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2));
+        d = 1.0 + aa * d; if d.abs() < TINY { d = TINY; }
+        c = 1.0 + aa / c; if c.abs() < TINY { c = TINY; }
+        d = 1.0 / d;
+        let del = d * c;
+        h *= del;
+        if (del - 1.0).abs() < 1e-15 { break; }
+    }
+    h
 }
 
 /// Standard normal quantile (Acklam's rational approximation refined by one Halley step; ~1e-15).
@@ -473,6 +557,17 @@ mod tests {
     #[test]
     fn quantiles() {
         assert!((normal_quantile(0.975) - 1.959963984540054).abs() < 1e-12);
+        // Student's t: values from scipy.stats.t.ppf
+        for (p, df, want) in [(0.975, 1.0, 12.706204736174698), (0.975, 2.0, 4.302652729749464), (0.975, 3.0, 3.182446305284263),
+                              (0.975, 5.0, 2.570581835636314), (0.975, 9.0, 2.262157162798205), (0.975, 20.0, 2.085963447265837),
+                              (0.975, 100.0, 1.983971518523553), (0.995, 4.0, 4.604094871415897), (0.9, 7.5, 1.4052118464151129),
+                              (0.025, 9.0, -2.262157162798205)] {
+            let got = t_quantile(p, df);
+            assert!((got - want).abs() < 1e-6 * want.abs().max(1.0), "t({p}, {df}) = {got}, want {want}");
+        }
+        assert!((interval_multiplier(0.95, None) - 1.959963984540054).abs() < 1e-12);
+        assert!((interval_multiplier(0.95, Some(9.0)) - 2.262157162798205).abs() < 1e-10);
+        assert!(interval_multiplier(0.95, Some(0.0)).is_nan());
         assert!((normal_quantile(0.5)).abs() < 1e-15);
         assert!((normal_quantile(0.001) + 3.090232306167813).abs() < 1e-11);
     }

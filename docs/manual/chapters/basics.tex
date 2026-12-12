@@ -123,6 +123,57 @@ differs between measurements, depends on the measured value, or follows another 
 follow a Laplace distribution, for example, it becomes the sum of the absolute residuals. Section~\ref{sec:sigma}
 explains how the size of the error, $\sigma$, is given or estimated.
 
+\paragraph{When $\sigma$ is not known.} So far $\sigma$ was taken as known. Often it is not: the data come without
+error estimates. It can then be estimated from the same data, as one more parameter of the fit, using the same
+likelihood. The first term of $-\ln L$ is now no longer a constant, and it matters, because the two terms pull in
+opposite directions (figure~\ref{fig:basicssigma}). The second term, $S/(2\sigma^2)$, gets smaller as $\sigma$ grows:
+the larger the error is assumed to be, the less surprising any misfit becomes. On its own, it could be made as small
+as we like by making $\sigma$ huge, which amounts to claiming that the data are so noisy that any line fits them. The
+first term, $\frac{n}{2}\ln(2\pi\sigma^2)$, does the opposite and rises with $\sigma$. A wide normal distribution
+spreads its probability thinly, so claiming more noise than the data show makes the data we did observe less
+probable. The best $\sigma$ balances the two. Setting the derivative of $-\ln L$ with respect to $\sigma$ to zero,
+$n/\sigma - S/\sigma^3 = 0$, gives
+\[
+  \sigma^2 = \frac{S}{n} \, ,
+\]
+the mean squared residual: the error is estimated as the typical size of the residuals. For the straight line,
+$S = 4.32$ and $n = 11$, so $\sigma = 0.63$, at the lowest point of figure~\ref{fig:basicssigma}. Nothing about the
+noise has to be assumed; the scatter of the data about the fit decides it.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.8\textwidth]{basics_sigma}
+\caption{The negative log-likelihood of the straight line at its best fit, as a function of $\sigma$. The misfit term
+$S/(2\sigma^2)$ falls as $\sigma$ grows, and the term $\frac{n}{2}\ln(2\pi\sigma^2)$ rises. Their sum is lowest at
+$\sigma = \sqrt{S/n} = 0.63$.}
+\label{fig:basicssigma}
+\end{figure}
+
+\paragraph{The same line either way.} When one $\sigma$ is shared by all the measurements, its value does not change
+which line is best: whatever $\sigma$ is, $S/(2\sigma^2)$ is smallest where $S$ is smallest. That is why many books,
+and much fitting software, simply minimise the sum of squares, which is the same as taking $\sigma = 1$, and estimate
+the error afterwards from the residuals, as $s = \sqrt{S/(n - k)}$ with $k$ the number of fitted parameters. Here
+that is $\sqrt{4.32/9} = 0.69$ (section~\ref{sec:stderr}). The two estimates differ only in dividing by $n$ or by
+$n - k$. Dividing by $n$, as maximum likelihood does, gives an error that is slightly too small on average, because
+the fitted line lies closer to the data than the true line does; dividing by $n - k$ corrects for this
+(section~\ref{sec:curveband} shows a consequence for bands).
+
+\paragraph{When the two approaches differ.} The order does not matter when there is a single $\sigma$. But often
+there is not. The error may grow with the measured value, two labs or instruments may each have their own error, or
+several measured quantities may be on different scales. Then the errors weigh the measurements against each other,
+and fitting with $\sigma = 1$ first would weigh them wrongly and move the parameters. Estimating the errors together
+with the parameters, in one likelihood, handles all these cases in the same way. \citet{raue2013} recommend this for
+models of biological systems, where such data are the rule, and discuss what goes wrong otherwise. Section~\ref{sec:sigma} shows how
+to give the error, or have it estimated, with roadrunner\_nitro.
+
+\paragraph{Perfect data.} If the model passes exactly through every point, as with data simulated without noise,
+then $S = 0$ and the best $\sigma$ is 0. There $-\ln L$ has no lowest point: it falls without limit as $\sigma$
+shrinks, and the standard errors of the parameters shrink to 0 with it. Estimates of uncertainty from such data
+mean nothing. Fitting software keeps an estimated $\sigma$ above a small lower limit, so it never divides by zero,
+but the honest remedy is to give the data a realistic error. For the same reason, a measurement given a standard
+deviation of 0 claims to be exact and cannot be weighed against the others: give it a realistic error, or leave it
+out.
+
 \section{The fitting landscape}
 \label{sec:landscape}
 
@@ -300,9 +351,45 @@ Turned around, the range from 1.96 standard errors below the estimate to 1.96 ab
 with the measurement error estimated from the scatter of the points about the line,
 $s = \sqrt{S/(n-2)} = 0.69$ (dividing by $n - 2$ because two parameters were estimated from the same data),
 the slope is $b = 0.86$ with standard error 0.066, and its 95\% confidence interval runs from 0.73 to 0.99. It
-contains the true slope, 0.8. (With few measurements and an estimated error, an interval computed this way is
-slightly too narrow.) An interval computed from the curvature in this way is called a \emph{Fisher} interval,
+contains the true slope, 0.8. (With few measurements and an estimated error, an interval computed with 1.96 is
+slightly too narrow. Section~\ref{sec:curveband} explains why, and the larger multiplier that corrects it: here it
+widens the interval to 0.71 to 1.01.) An interval computed from the curvature in this way is called a \emph{Fisher} interval,
 or a \emph{Wald} interval; section~\ref{sec:fisher} describes how roadrunner\_nitro computes it for any model.
+
+\paragraph{What the 95\% means.} The 95\% is a promise about the method, not about any one interval. Repeat the
+experiment many times, compute a 95\% interval from each data set in the same way, and 95\% of those intervals
+contain the true value (figure~\ref{fig:capture}, left: here 47 of 50, and 94.1\% of 2000). Any single interval
+either contains the true value or does not, and nothing in the data says which. For the one interval you have, the
+useful reading is that it holds the parameter values the data do not rule out: claim any value inside it as the
+true one, and a test at the 5\% level would not reject the claim; claim a value outside it, and the test would. The
+profile likelihood of section~\ref{sec:intervals} builds its intervals exactly this way, stepping the parameter
+away from the best fit until the fit becomes significantly worse.
+
+\paragraph{What it does not mean.} It does not mean that a repeat of the experiment will give an estimate inside
+this interval 95\% of the time, although that reading is common, among experienced researchers too
+\citep{cumming2006}. The interval is centred on this experiment's estimate, which is itself off from the true value
+by its own random error, and the repeat's estimate has an independent error of its own. The difference between the
+two estimates therefore varies more than either: its standard deviation is $\sqrt{2}$ standard errors, while the
+interval reaches 1.96 standard errors either side. A repeat lands inside with probability
+\[
+  P\left(|Z| < \frac{1.96}{\sqrt{2}}\right) = P(|Z| < 1.39) \approx 0.83 ,
+\]
+$Z$ a standard normal variable: 83\%, on average over experiments. For the chapter's data the slope's interval,
+with $\sigma = 0.6$ known, runs from 0.744 to 0.968, and 83.1\% of the slopes from 2000 new experiments fall in it
+(figure~\ref{fig:capture}, right). The figure for one particular interval depends on where its estimate happened to
+land: near the true value, close to 95\%; far from it, much less (9\% for the unluckiest of the 2000 simulated
+intervals). To predict where a new experiment's estimate will fall, the interval has to be about 41\% wider
+($\sqrt{2}$ times).
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\textwidth]{basics_capture}
+\caption{What a 95\% confidence interval promises. Left: 50 repetitions of the straight-line experiment, each with
+the 95\% interval of its slope (estimate $\pm 1.96$ standard errors); the intervals that miss the true slope
+(dashed) are red. Right: the interval from the chapter's data held fixed (shaded; its estimate is the solid line),
+and the slopes of 2000 new experiments (grey): 83\% fall inside it, not 95\%.}
+\label{fig:capture}
+\end{figure}
 
 \paragraph{Beyond the straight line.} The same reasoning applies to any model: a sharply curved landscape means
 small standard errors and narrow intervals, and a flat one large standard errors and wide intervals. A
@@ -312,6 +399,294 @@ data however many measurements are made: it is \emph{non-identifiable}. For nonl
 from the curvature is only an approximation. Where the landscape is lopsided, as in figure~\ref{fig:modelslice},
 the uncertainty is larger on one side than on the other, and better methods follow the landscape itself such as
 profile likelihood and the bootstrap (section~\ref{sec:intervals}).
+
+\section{How sure is the fitted curve?}
+\label{sec:curveband}
+
+The intervals of section~\ref{sec:stderr} say how precisely each parameter is known. Often the question is about
+the curve instead: how precisely the model's value is known at a given $x$, perhaps one where nothing was measured.
+The same reasoning answers it.
+
+\paragraph{The standard error of the curve.} At any $x$ the fitted line gives the value $a + b\,x$. Repeated
+experiments would give other values of $a$ and $b$, so the value at $x$ would vary too. Its standard deviation over
+repeated experiments is the \emph{standard error of the line} at $x$. For a straight line it is
+\[
+  \mathrm{SE}(x) = s \sqrt{\frac{1}{n} + \frac{(x - \bar{x})^2}{\sum_i (x_i - \bar{x})^2}} \, .
+\]
+The first term under the root is the uncertainty in the height of the line, the second the uncertainty in its slope,
+which matters more the further $x$ lies from $\bar{x}$, the centre of the data. So the standard error is smallest in
+the middle of the data and grows towards the ends, and beyond them. For the data of section~\ref{sec:lsq}
+($n = 11$, $\bar{x} = 5$, $\sum_i (x_i - \bar{x})^2 = 110$, $s = 0.69$) it is 0.21 at $x = 5$ and 0.39 at $x = 0$
+and $x = 10$.
+
+\paragraph{The confidence band.} As for a parameter, the \emph{95\% confidence band} is the fitted value plus or
+minus a multiple of its standard error, worked out at every $x$ and drawn as a shaded area around the curve
+(figure~\ref{fig:basicsband}, the dark shading). Here it runs from 4.58 to 5.52 at $x = 5$, around the fitted
+5.05, and widens to $\pm 0.89$ at the ends. It holds the true line, which is drawn dashed. Three of the eleven
+points lie outside it (at $x = 3$, 4 and 5), and that is as it should be: the band is about where the \emph{line}
+could be, not where the points are.
+The much wider, light shading in the figure answers that second question. It is the \emph{prediction interval},
+where new measurements would fall, and it is explained under ``New measurements: the prediction
+interval'' below.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=0.85\textwidth]{basics_band}
+\caption{The straight line of section~\ref{sec:lsq} with its 95\% confidence band (dark), where the line could lie,
+and its 95\% prediction interval (light), where new measurements would fall. The confidence band is narrowest at
+the centre of the data, $x = 5$. The prediction interval is much wider because it also includes the measurement
+noise, which here is larger than the uncertainty of the line.}
+\label{fig:basicsband}
+\end{figure}
+
+\paragraph{Why the multiplier is not 1.96.} The value 1.96 comes from the normal distribution
+(figure~\ref{fig:normal}), and it is right when the measurement error $\sigma$ is known, for example when every
+measurement comes with its own standard deviation. Usually it is not known, and it is estimated from the scatter of the
+same data, as $s$. Then $s$ is itself uncertain. Another experiment would give another $s$, sometimes larger than the
+true $\sigma$ and sometimes smaller. When it comes out smaller, the band is too narrow, and it misses the true line
+more often than 1 time in 20. A band from an estimated $s$ therefore needs a larger multiplier to keep its 95\%.
+
+The right multiplier comes from \emph{Student's $t$ distribution}, which describes how far an estimate lies from the
+true value when it is measured in standard errors worked out from $s$ rather than $\sigma$. (It was published in 1908
+by W.~S.~Gosset, who worked for the Guinness brewery and wrote under the name ``Student''.) It looks like the normal
+distribution, but with heavier tails: large deviations are more likely, because $s$ may be too small. How much heavier
+depends on how much information there is about $s$, counted by its \emph{degrees of freedom}: the number of
+measurements less the number of estimated parameters, $n - k$. Each estimated parameter uses up one measurement. A
+straight line, with 2 parameters, passes exactly through 2 points and leaves no scatter to estimate the noise from; a
+third point gives one degree of freedom, a fourth two, and so on. This is why $s$ divides by $n - 2$
+(section~\ref{sec:stderr}). The 11 points here leave 9 degrees of freedom, and the 95\% multiplier is 2.26 rather than
+1.96. The fewer the degrees of freedom, the larger it is; with many, it approaches 1.96:
+
+\begin{center}
+\begin{tabular}{lrrrrrrr}
+\toprule
+degrees of freedom & 2 & 5 & 9 & 20 & 50 & 100 & many \\
+95\% multiplier & 4.30 & 2.57 & 2.26 & 2.09 & 2.01 & 1.98 & 1.96 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The difference is not academic. In 10\,000 repetitions of the experiment, each with new noise and its own estimated $s$, the band with the
+multiplier 2.26 held the true line at $x = 5$ in 94.8\% of them; with 1.96, in only 91.5\%. This is the ``slightly
+too narrow'' of section~\ref{sec:stderr}, and the parameter intervals are corrected in the same way: the slope's
+95\% interval becomes $0.86 \pm 2.26 \times 0.066$, from 0.71 to 1.01, rather than 0.73 to 0.99.
+
+The rule is therefore:
+\begin{itemize}
+  \item \textbf{the measurement error is known} (given with the data, or measured separately): the multiplier is
+        1.96 (at 95\%), since nothing about the noise had to be estimated;
+  \item \textbf{the measurement error was estimated from the same data}: the multiplier is Student's $t$ with
+        $n - k$ degrees of freedom, larger than 1.96 with few data points and close to it with many.
+\end{itemize}
+roadrunner\_nitro follows it. \code{fit\_model} knows whether it estimated the error, and its intervals and bands
+(section~\ref{sec:bands}) use $t$ when it did; \code{result.dof} holds the degrees of freedom. The lower-level
+\code{Problem.fisher} and \code{Problem.prediction\_bands} cannot know where an error given to them came from, so
+they use 1.96 unless given the degrees of freedom, \code{dof=}. Many fitting programs use 1.96 whether the error
+was known or estimated, and their intervals are then somewhat too narrow with few data points.
+
+\paragraph{One point at a time.} The band holds the true value at each $x$ with 95\% confidence. That is not the
+same as holding the whole true line, everywhere at once: in the repeated experiments the whole true line lay inside
+the band in only 87.4\% of them, because somewhere along the line a 1-in-20 miss is more likely than at any one
+point. A band that holds the whole curve with 95\% confidence, called a \emph{simultaneous} band, is wider. The
+band described here, a \emph{pointwise} band, is the one to use for the usual question: how precisely is the curve
+known at this time, or at this dose?
+
+\paragraph{New measurements: the prediction interval.} The confidence band is for the line, not for the points. A new
+measurement at $x$ would also carry its own noise, so it is uncertain by the line's standard error and the noise
+together. The two add as variances,
+\[
+  \text{standard error of a new measurement at } x = \sqrt{\mathrm{SE}(x)^2 + s^2} \, ,
+\]
+and the \emph{95\% prediction interval} is the fitted value plus or minus the same multiplier as for the band times
+this: 2.26 here, since $s$ was estimated (1.96 if $\sigma$ were known).
+
+At $x = 5$, for example, the two widths work out as follows. The centre of the data is $\bar{x} = 5$, so the slope
+term of $\mathrm{SE}(x)$ is zero there, and the line's standard error is
+\[
+  \mathrm{SE}(5) = s \sqrt{1/n} = 0.693 \times \sqrt{1/11} = 0.209 \, ,
+\]
+which makes the confidence band $\pm\, 2.26 \times 0.209 = \pm 0.47$. A new measurement adds the noise, $s = 0.693$:
+\[
+  \sqrt{\mathrm{SE}(5)^2 + s^2} = \sqrt{0.209^2 + 0.693^2} = \sqrt{0.044 + 0.480} = 0.724 \, ,
+\]
+which makes the prediction interval $\pm\, 2.26 \times 0.724 = \pm 1.64$ (figure~\ref{fig:basicsband}, light shading).
+Nearly all of the difference is the noise: its variance, 0.480, is more than ten times the line's, 0.044, so the
+prediction interval is only a little wider than $2.26 \times s = 1.57$. Unless the line is poorly known, the
+measurement noise sets the width of a prediction interval. In the repeated experiments, 95.1\% of new measurements
+at $x = 5$ fell inside it. More measurements make the confidence band
+narrower and narrower, but not the prediction interval: however well the line is known, the noise remains, and the
+interval never gets narrower than about $\pm 1.96\,\sigma$, the limit with very many measurements, where the line is
+known almost exactly and the multiplier has come down to 1.96.
+
+\paragraph{Any model.} For a model with several parameters $\theta$ the reasoning is the same. The model's value at
+$x$ depends on every parameter. How much it changes with each is its \emph{sensitivity}, the vector
+$g(x) = \partial y(x) / \partial \theta$, and how uncertain the parameters are together is their covariance matrix
+$C$ (section~\ref{sec:fisher}). Then
+\[
+  \mathrm{SE}(x) = \sqrt{g(x)^{\mathsf{T}} \, C \; g(x)} \, ,
+\]
+which for the straight line, with $g = (1, x)$, gives the formula above. As for the parameter intervals, this is
+exact for a model linear in its parameters and an approximation otherwise: good when the parameters are precisely
+estimated, poor when the landscape is lopsided (figure~\ref{fig:modelslice}) or a parameter is poorly determined.
+The \emph{bootstrap} then gives a better band: refit the model to many simulated data sets and take, at each $x$, the
+middle 95\% of the fitted curves. It needs no multiplier, and can be uneven on the two sides of the curve. It does
+share one weakness of the 1.96 band, though: when the error was estimated, the simulated data sets are made with the
+estimated error as if it were exact, so with few data points the bootstrap band too is slightly narrow.
+Section~\ref{sec:bands} shows how to compute both kinds of band with roadrunner\_nitro.
+
+\section{The bootstrap: repeating the experiment on the computer}
+\label{sec:bootstrap}
+
+Section~\ref{sec:stderr} found the uncertainty of the slope by repeating the experiment 2000 times, each time with
+new noise, and looking at how much the fitted slope varied. That was possible only because the true line was known.
+With real data the truth is unknown, and the experiment is done once. The \emph{bootstrap} imitates the repeats
+anyway. It makes many new data sets that look like the one we have, refits the model to each, and reads the
+uncertainty from how much the estimates vary. It needs no formula for the standard error, and so no assumption that
+the landscape is a parabola: it works for lopsided landscapes and for parameters near their limits, where the
+intervals of section~\ref{sec:stderr} fail.
+
+The question is how to make data sets that look like ours. There are three ways, and they differ in what they take
+from the real data and what they assume. All three are shown here on the straight line of section~\ref{sec:lsq},
+done by hand exactly as roadrunner\_nitro does them. The fit gives $a = 0.771$ and $b = 0.856$; its values at
+$x = 0, 1, \ldots, 10$ are
+\[
+  0.77,\ 1.63,\ 2.48,\ 3.34,\ 4.19,\ 5.05,\ 5.91,\ 6.76,\ 7.62,\ 8.47,\ 9.33 ,
+\]
+and the scatter of the data about it is $s = 0.693$ (section~\ref{sec:stderr}).
+
+\paragraph{The parametric bootstrap.} This one treats the fitted line as if it were the truth, and invents new
+experiments from it.
+\begin{enumerate}
+  \item At each $x_i$, take the fitted value $a + b\,x_i$.
+  \item Add a random error, drawn from a normal distribution with mean 0 and standard deviation $s = 0.693$. A
+        computer's random number generator gives draws $\varepsilon$ from the standard normal distribution (mean 0,
+        standard deviation 1); $s\,\varepsilon$ is then a draw with standard deviation $s$. Each point gets its own,
+        independent draw:
+        \[
+          y_i^* = a + b\,x_i + s\,\varepsilon_i .
+        \]
+        One such data set, at $x = 0, 1, \ldots, 10$, was
+        $0.77$, $1.83$, $2.29$, $2.72$, $3.88$, $4.36$, $5.95$, $7.69$, $7.28$, $8.04$, $9.67$
+        (figure~\ref{fig:basicsbootstrap}, left, blue circles).
+  \item Fit the model to this invented data set. This one gave a slope of 0.875.
+  \item Repeat steps 1 to 3 many times, typically 1000, each time with new random errors. This gives 1000 slopes.
+  \item Sort them. The 95\% \emph{percentile interval} runs from the value 2.5\% of the way up the list to the value
+        97.5\% of the way up: here from the 25th to the 975th of the 1000 slopes, 0.721 to 0.985.
+\end{enumerate}
+Two things in step 2 are worth being clear about. The \emph{size} of the noise, 0.693, comes from the real data: it
+is how far the real points scatter about the fitted line, so the invented data are exactly as noisy as the real
+ones. The \emph{shape} of the noise, normal, is an assumption: it is the same assumption the fit itself rests on
+(section~\ref{sec:likelihood}). The word \emph{parametric} refers to this, a noise model described by a few
+parameters, here just its standard deviation. When the data give each point its own standard deviation, each point
+gets noise of its own size; for errors that grow with the value, the size the noise model gives at that point; for
+data on a log scale, the noise is added on the log scale.
+
+\paragraph{The residual bootstrap.} This one also starts from the fitted line, but instead of inventing new noise it
+reuses the noise the real data actually showed: the residuals.
+\begin{enumerate}
+  \item Compute the residuals of the fit, data minus fitted value:
+        \[
+          0.34,\ {-0.14},\ {-0.13},\ {-1.40},\ 1.09,\ 0.64,\ {-0.30},\ 0.30,\ {-0.05},\ {-0.60},\ 0.26 .
+        \]
+  \item Standardize them: divide each by the standard deviation of its measurement. Here every point has the same,
+        $s = 0.693$. With unequal errors (errors that grow with the value, two labs, several measured quantities)
+        this step is what lets all the residuals share one pool: a residual of 2 on a point with error 2 is the same
+        size, relative to its noise, as a residual of 0.5 on a point with error 0.5.
+  \item Centre them on 0 by subtracting their mean, and scale them up by $\sqrt{n/(n-k)}$, here
+        $\sqrt{11/9} = 1.106$. The scaling is needed because residuals are a little smaller than the errors they
+        stand for: the fitted line is pulled towards the points, so it lies closer to them than the true line does
+        (the same reason $s$ divides by $n - 2$, section~\ref{sec:stderr}). For a straight line with an intercept
+        the residuals already average to 0, so the centring changes nothing here.
+  \item Make a new data set by adding to each fitted value a residual drawn at random from the pool, with
+        replacement, and multiplied by that point's standard deviation:
+        \[
+          y_i^* = a + b\,x_i + s\, r_j^* ,
+        \]
+        where $r_j^*$ is any of the eleven standardized residuals, picked at random each time. A residual can be
+        picked several times, and another not at all. One such data set was
+        $0.62,\ 2.01,\ 0.93,\ 4.54,\ 3.53,\ 4.91,\ 7.11,\ 6.62,\ 7.46,\ 9.18,\ 7.78$
+        (figure~\ref{fig:basicsbootstrap}, left, green circles). At $x = 2$ it drew the largest residual, the one
+        of $x = 3$: $2.48 - 1.55 = 0.93$, where $-1.55$ is $-1.40$ scaled up by 1.106.
+  \item Fit, repeat, and take the percentile interval, as before. Here: 0.732 to 0.975.
+\end{enumerate}
+The size of the noise again comes from the data, but now its shape does too. If the real errors were skewed, or
+had a few large outliers, the replicates would be skewed in the same way, which the parametric bootstrap would miss.
+The price is the assumption that, once standardized, the errors are interchangeable: that any residual could have
+occurred at any point. That is wrong if the model leaves a pattern in the residuals, for example if it misses a
+bump in the data: the bootstrap then scatters the bump's residuals at random and hides the misfit.
+
+\paragraph{The resampled (nonparametric) bootstrap.} This one does not use the fit to make the data at all. It
+draws new data sets from the measurements themselves.
+\begin{enumerate}
+  \item Draw $n = 11$ measurements, each a pair $(x_i, y_i)$, at random from the eleven, with replacement. One such
+        draw took the measurements at
+        \[
+          x = 5,\ 4,\ 0,\ 2,\ 1,\ 8,\ 9,\ 4,\ 9,\ 1,\ 8 :
+        \]
+        the points at $x = 1$, 4, 8 and 9 twice, and none at $x = 3$, 6, 7 or 10.
+  \item Fit the model to the eleven drawn pairs. This one gave a slope of 0.796.
+  \item Repeat, and take the percentile interval: here 0.768 to 0.970.
+\end{enumerate}
+This assumes nothing about the noise: neither its shape nor its size. But it changes the design of the experiment.
+In the draw above, the line had no data beyond $x = 9$, and some draws leave out more of the ends, where the slope is
+best determined. With few measurements this makes the replicates unlike the real experiment, and the intervals too
+short: here 0.768 to 0.970, against 0.721 to 0.985 for the parametric bootstrap. It also treats every measurement as
+independent of the others, which ignores the order of a time course. roadrunner\_nitro does the drawing with weights:
+a measurement drawn twice counts twice in the sum of squares, and one not drawn counts zero times, so the model never
+has to be rebuilt.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\textwidth]{basics_bootstrap}
+\caption{The bootstrap of the straight line. Left: the data (black) and one replicate data set made by the parametric
+bootstrap (blue) and one by the residual bootstrap (green), with the lines fitted to them (dashed). Right: the slopes
+of 1000 replicates of each kind, with their 95\% percentile intervals (dotted). The resampled bootstrap gives the
+narrowest spread.}
+\label{fig:basicsbootstrap}
+\end{figure}
+
+\paragraph{What each one reuses and assumes.}
+\begin{center}
+\begin{tabularx}{\textwidth}{lYY}
+\toprule
+Bootstrap & reused from the real data & assumed \\
+\midrule
+parametric & the size of the noise & its shape (normal) \\
+residual & the residuals, so the noise's size and shape & errors interchangeable once standardized \\
+resampled & the measurements themselves & measurements independent; enough of them \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\paragraph{Which to use.} In a test with a two-parameter model, exponential decay $A_0 e^{-k t}$ measured at 20
+times with normal noise, 1000 synthetic data sets with known $A_0$ and $k$ were each bootstrapped with 1000
+replicates. The 95\% intervals held
+the true values this often:
+\begin{center}
+\begin{tabular}{lrr}
+\toprule
+Interval & $A_0$ & $k$ \\
+\midrule
+parametric bootstrap & 93.8\% & 93.8\% \\
+residual bootstrap & 92.7\% & 93.0\% \\
+resampled bootstrap & 90.1\% & 93.4\% \\
+Fisher interval (section~\ref{sec:stderr}) & 94.1\% & 94.2\% \\
+\bottomrule
+\end{tabular}
+\end{center}
+Here the noise really was normal, which is what the parametric bootstrap assumes, and it does best; the residual
+bootstrap, which had to learn the shape of the noise from 20 residuals, is close behind; resampling is the weakest.
+As a rule: use the parametric bootstrap by default; the residual bootstrap when the residuals are clearly not normal
+(lopsided, or with outliers, in the residual plot or a normal quantile plot, section~\ref{sec:residuals}); and the
+resampled bootstrap only with many measurements, or as a check that makes no assumption about the noise.
+
+\paragraph{Details that matter.} Each replicate's fit starts from the best fit of the real data, which makes it fast
+and keeps it in the same valley. Use at least 1000 replicates: a 95\% interval rests on the most extreme 2.5\% at each
+end, about 25 values each with 1000 replicates but only 5 with 200, which makes the ends noisy and the intervals too
+short on average. And when the measurement error was estimated from the data, both the parametric and the residual
+bootstrap use that estimate as if it were exact, so with few data points their intervals share the slight narrowness
+of section~\ref{sec:curveband}: here 0.721 to 0.985 and 0.732 to 0.975, against 0.706 to 1.005 for the interval with
+Student's $t$ multiplier. Section~\ref{sec:intervals} shows how to run each kind with roadrunner\_nitro.
 
 \section{Fitting the noise}
 \label{sec:overfit}

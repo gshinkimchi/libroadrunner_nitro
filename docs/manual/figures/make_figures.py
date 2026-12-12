@@ -203,6 +203,33 @@ def basics_line():
     save('basics_line')
 
 
+def basics_sigma():
+    """Section 2.2: estimating the measurement error. For the straight line at its best fit, the two terms of the
+    negative log-likelihood against sigma, and their sum, which is lowest at sigma = sqrt(S/n)."""
+    x, y = line_data()
+    n = x.size
+    b, a = np.polyfit(x, y, 1)
+    S = float(((y - a - b * x) ** 2).sum())
+    sig = np.linspace(0.25, 2.0, 400)
+    first = n / 2 * np.log(2 * np.pi * sig ** 2)
+    second = S / (2 * sig ** 2)
+    best = np.sqrt(S / n)
+    plt.plot(sig, first, color='C1', lw=1.4, label=r'$\frac{n}{2}\ln(2\pi\sigma^2)$: rises with $\sigma$')
+    plt.plot(sig, second, color='C2', lw=1.4, label=r'$S/(2\sigma^2)$: falls with $\sigma$')
+    plt.plot(sig, first + second, color='C0', lw=2.0, label=r'$-\ln L$, their sum')
+    plt.axvline(best, color='0.4', lw=1, ls='--')
+    plt.annotate(f'lowest at $\\sigma = \\sqrt{{S/n}} = {best:.2f}$', (best, n / 2 * np.log(2 * np.pi * best ** 2) + S / (2 * best ** 2)),
+                 xytext=(best + 0.25, 3), fontsize=8, arrowprops=dict(arrowstyle='->', color='0.3'))
+    plt.ylim(-5, 40)
+    plt.xlabel(r'$\sigma$')
+    plt.ylabel('contribution to $-\\ln L$')
+    plt.legend(fontsize=8, loc='upper right')
+    lnl = lambda s: n / 2 * np.log(2 * np.pi * s ** 2) + S / (2 * s ** 2)
+    print(f'  sigma: S = {S:.4f}, n = {n}, sqrt(S/n) = {best:.4f}, sqrt(S/(n-2)) = {np.sqrt(S / (n - 2)):.4f}; '
+          f'-ln L at 0.3, best, 1.5: {lnl(0.3):.2f}, {lnl(best):.2f}, {lnl(1.5):.2f}')
+    save('basics_sigma', (6.0, 3.4))
+
+
 def basics_landscape_1d():
     """Section 2.3: the straight line's one-dimensional landscape. Left, the data with lines of three slopes
     (intercept fixed at its best value); right, the sum of squares against the slope, a parabola, with the three
@@ -380,6 +407,171 @@ def basics_repeats():
           f'within 1.96 se of 0.8: {inside:.3f}; our data: b = {b:.4f}, s = {s:.4f}, se = {s / np.sqrt(sxx):.4f}, '
           f'interval {b - 1.96 * s / np.sqrt(sxx):.3f} to {b + 1.96 * s / np.sqrt(sxx):.3f}; sxx = {sxx}')
     save('basics_repeats', (6.0, 3.4))
+
+
+def basics_capture():
+    """Section 6.5: what 95% means. Left: 50 repeated straight-line experiments, each with its 95% interval for the
+    slope (sigma known, estimate +/- 1.96 se); about 95% contain the true slope. Right: the interval of the chapter's
+    data held fixed, and the slopes of 2000 new experiments; fewer than 95% land in it (on average over experiments
+    83%, P(|Z| < 1.96 / sqrt 2))."""
+    from statistics import NormalDist
+    x = LINE_X
+    sxx = float(((x - x.mean()) ** 2).sum())
+    se = 0.6 / np.sqrt(sxx)
+    rng = np.random.default_rng(31)
+    fig, (a1, a2) = plt.subplots(1, 2)
+    est = np.array([np.polyfit(x, 1.0 + 0.8 * x + rng.normal(0, 0.6, x.size), 1)[0] for _ in range(2000)])
+    cover = np.abs(est - 0.8) <= 1.96 * se
+    for k in range(50):
+        c = 'C0' if cover[k] else 'C3'
+        a1.plot([est[k] - 1.96 * se, est[k] + 1.96 * se], [k, k], color=c, lw=1.4)
+        a1.plot(est[k], k, 'o', color=c, ms=2.5)
+    a1.axvline(0.8, color='k', ls='--', lw=1)
+    a1.set_xlabel('slope')
+    a1.set_ylabel('experiment')
+    a1.set_title(f'{cover[:50].sum()} of 50 intervals contain the true slope', fontsize=9)
+    xd, yd = line_data()
+    b = float(np.polyfit(xd, yd, 1)[0])
+    lo, hi = b - 1.96 * se, b + 1.96 * se
+    new = np.array([np.polyfit(x, 1.0 + 0.8 * x + rng.normal(0, 0.6, x.size), 1)[0] for _ in range(2000)])
+    inside = float(np.mean((new >= lo) & (new <= hi)))
+    a2.hist(new, bins=40, color='0.7', density=True, label='slopes of 2000 new experiments')
+    a2.axvspan(lo, hi, color='C0', alpha=0.2, label='our 95% interval')
+    a2.axvline(0.8, color='k', ls='--', lw=1, label='true slope')
+    a2.axvline(b, color='C0', lw=1.2)
+    a2.set_xlabel('slope')
+    a2.set_yticks([])
+    a2.set_title(f'{inside:.0%} of new estimates fall in our interval', fontsize=9)
+    a2.legend(fontsize=7, loc='upper left')
+    nd = NormalDist()
+    capture = np.array([nd.cdf((e + 1.96 * se - 0.8) / se) - nd.cdf((e - 1.96 * se - 0.8) / se) for e in est])
+    print(f'  capture: coverage of 2000 intervals {cover.mean():.3f}; our b {b:.4f}, interval {lo:.3f} to {hi:.3f}, '
+          f'new estimates inside {inside:.3f} (exact {nd.cdf((hi - 0.8) / se) - nd.cdf((lo - 0.8) / se):.3f}); '
+          f'average over experiments {capture.mean():.3f}, range {capture.min():.2f} to {capture.max():.3f}; '
+          f'theory {2 * nd.cdf(1.96 / np.sqrt(2)) - 1:.3f}')
+    save('basics_capture', (9.0, 3.6))
+
+
+def basics_band():
+    """Section 2.6: the straight line with its 95% confidence band and 95% prediction interval, and 10000 repeats
+    of the experiment that check how often each holds what it should."""
+    from scipy.stats import t as student
+    x, y = line_data()
+    n = x.size
+    xbar, sxx = x.mean(), float(((x - x.mean()) ** 2).sum())
+    q = float(student.ppf(0.975, n - 2))           # t with n - 2 degrees of freedom: 2.262 for 11 points
+    xs = np.linspace(0, 10, 201)
+
+    def band(xd, yd, xs, mult):
+        b, a = np.polyfit(xd, yd, 1)
+        s = float(np.sqrt(((yd - a - b * xd) ** 2).sum() / (n - 2)))
+        fit = a + b * xs
+        se = s * np.sqrt(1 / n + (xs - xbar) ** 2 / sxx)        # standard error of the line at each x
+        pe = s * np.sqrt(1 + 1 / n + (xs - xbar) ** 2 / sxx)    # ... of a new measurement there
+        return a, b, s, fit, mult * se, mult * pe
+
+    a, b, s, fit, half, phalf = band(x, y, xs, q)
+    plt.fill_between(xs, fit - phalf, fit + phalf, color='C0', alpha=0.12, lw=0, label='95% prediction interval')
+    plt.fill_between(xs, fit - half, fit + half, color='C0', alpha=0.35, lw=0, label='95% confidence band')
+    plt.plot(xs, fit, color='C0', lw=1.6, label='fitted line')
+    plt.plot(xs, 1 + 0.8 * xs, color='0.4', lw=1, ls='--', label='true line')
+    plt.plot(x, y, 'o', color='k', ms=5, label='data')
+    plt.xlabel('x')
+    plt.ylabel('y')
+    plt.legend(fontsize=8, loc='upper left')
+    at = {xv: int(round(xv / 10 * 200)) for xv in (0.0, 5.0, 10.0)}
+    print(f'  band: t = {q:.4f}, s = {s:.4f}, sxx = {sxx}; ' + ', '.join(
+        f'x = {xv:g}: line {fit[i]:.3f} +/- {half[i]:.3f} ({fit[i] - half[i]:.2f} to {fit[i] + half[i]:.2f}), '
+        f'new measurement +/- {phalf[i]:.3f}' for xv, i in at.items()))
+
+    # repeat the experiment: how often does each band hold the true line, or a new measurement?
+    rng = np.random.default_rng(12)
+    true = 1 + 0.8 * xs
+    hit = {'t5': 0, 'z5': 0, 't0': 0, 'whole': 0, 'new5': 0}
+    for _ in range(10000):
+        yd = 1 + 0.8 * x + rng.normal(0, 0.6, n)
+        _, _, _, f, ht, pt = band(x, yd, xs, q)
+        _, _, _, _, hz, _ = band(x, yd, xs, 1.959964)
+        i5, i0 = at[5.0], at[0.0]
+        hit['t5'] += abs(f[i5] - true[i5]) <= ht[i5]
+        hit['z5'] += abs(f[i5] - true[i5]) <= hz[i5]
+        hit['t0'] += abs(f[i0] - true[i0]) <= ht[i0]
+        hit['whole'] += bool(np.all(np.abs(f - true) <= ht))
+        hit['new5'] += abs(f[i5] - (true[i5] + rng.normal(0, 0.6))) <= pt[i5]
+    print('  band repeats: ' + ', '.join(f'{k} {v / 10000:.3f}' for k, v in hit.items()))
+    save('basics_band', (6.0, 3.6))
+
+
+def basics_bootstrap():
+    """Section 2.7: the three kinds of bootstrap on the straight line, done by hand as the library does them. Left:
+    the data and one replicate data set of each kind, with their fitted lines. Right: the slopes of 1000 replicates
+    of each kind, with their 95% percentile intervals."""
+    x, y = line_data()
+    n = x.size
+    b, a = np.polyfit(x, y, 1)
+    fit = a + b * x
+    res = y - fit
+    s = float(np.sqrt((res ** 2).sum() / (n - 2)))
+    rng = np.random.default_rng(7)
+    B = 1000
+    # residuals, standardized (one sigma here), centred and scaled for the 2 fitted parameters
+    pool = (res / s - (res / s).mean()) * np.sqrt(n / (n - 2))
+
+    def parametric():
+        return fit + s * rng.standard_normal(n), None
+
+    def residual():
+        return fit + s * rng.choice(pool, n), None
+
+    def resampled():
+        idx = rng.integers(0, n, n)
+        return y[idx], idx
+
+    kinds = [('parametric', parametric, 'C0'), ('residuals', residual, 'C2'), ('resampled', resampled, 'C3')]
+    print(f'  bootstrap: a = {a:.4f}, b = {b:.4f}, s = {s:.4f}; fit {np.round(fit, 2).tolist()}')
+    print(f'  residuals {np.round(res, 2).tolist()}; standardized pool {np.round(pool, 2).tolist()}; '
+          f'scale sqrt(n/(n-2)) = {np.sqrt(n / (n - 2)):.4f}')
+    fig, (ax1, ax2) = plt.subplots(1, 2)
+    ax1.plot(x, y, 'o', color='k', ms=5, label='data', zorder=3)
+    ax1.plot(x, fit, color='k', lw=1.2, label='fitted line')
+    slopes = {}
+    for name, make, col in kinds:
+        # one replicate shown and printed
+        yy, idx = make()
+        xx = x if idx is None else x[idx]
+        bb, aa = np.polyfit(xx, yy, 1)
+        print(f'  one {name} replicate: x {xx.astype(int).tolist()}, y {np.round(yy, 2).tolist()}; slope {bb:.4f}')
+        if idx is None:
+            ax1.plot(xx, yy, 'o', mfc='none', color=col, ms=6, label=f'a {name} data set')
+            ax1.plot(x, aa + bb * x, color=col, lw=1, ls='--')
+        sl = []
+        for _ in range(B):
+            yy, idx = make()
+            xx = x if idx is None else x[idx]
+            if np.ptp(xx) == 0:
+                continue                                # all eleven draws at one x: no slope
+            sl.append(np.polyfit(xx, yy, 1)[0])
+        sl = np.sort(np.array(sl))
+        slopes[name] = sl
+        lo, hi = np.quantile(sl, [0.025, 0.975])
+        print(f'  {name}: {sl.size} replicates, slope median {np.median(sl):.4f}, sd {sl.std(ddof=1):.4f}, '
+              f'95% interval {lo:.3f} to {hi:.3f}')
+    ax1.set_xlabel('x')
+    ax1.set_ylabel('y')
+    ax1.legend(fontsize=7, loc='upper left')
+    bins = np.linspace(min(v.min() for v in slopes.values()), max(v.max() for v in slopes.values()), 40)
+    for name, _, col in kinds:
+        ax2.hist(slopes[name], bins=bins, histtype='step', color=col, lw=1.4, label=name)
+        lo, hi = np.quantile(slopes[name], [0.025, 0.975])
+        for v in (lo, hi):
+            ax2.axvline(v, color=col, lw=0.8, ls=':')
+    ax2.axvline(b, color='k', lw=1, label=f'fitted slope {b:.2f}')
+    ax2.set_xlabel('slope b of each replicate')
+    ax2.set_ylabel('replicates')
+    ax2.legend(fontsize=7, loc='upper left')
+    sxx = float(((x - x.mean()) ** 2).sum())
+    print(f'  for comparison: t interval {b - 2.2622 * s / np.sqrt(sxx):.3f} to {b + 2.2622 * s / np.sqrt(sxx):.3f}')
+    save('basics_bootstrap', (8.0, 3.4))
 
 
 def basics_overfit():
@@ -766,6 +958,10 @@ if __name__ == '__main__':
         for f in (bode_driven, bode_lag, bode_pathway, bode_spring, bode_rates):
             f()
         sys.exit()
+    if len(sys.argv) > 2 and sys.argv[1] == 'basics':
+        for name in sys.argv[2:]:
+            globals()['basics_' + name]()
+        sys.exit()
     if len(sys.argv) > 2 and sys.argv[1] == 'bif':
         for name in sys.argv[2:]:
             globals()['bif_' + name]()
@@ -777,6 +973,7 @@ if __name__ == '__main__':
         sys.exit()
     basics_normal()
     basics_line()
+    basics_sigma()
     basics_landscape_1d()
     basics_model_slice()
     basics_landscape_line_3d()
@@ -784,6 +981,9 @@ if __name__ == '__main__':
     basics_landscape_model()
     basics_local_minima()
     basics_repeats()
+    basics_capture()
+    basics_band()
+    basics_bootstrap()
     basics_overfit()
     time_course()
     first_fit()
