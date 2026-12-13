@@ -5,7 +5,8 @@ Per problem, in the order given: a multistart fit (50 starts), then from its bes
   profiles    profile likelihood of every parameter (95% intervals);
   bootstrap   parametric bootstrap, 1000 replicates (95% percentile intervals);
   metropolis  adaptive Metropolis without tempering, 4 chains all started at the best fit (as pyPESTO samples from
-              the best optimizer result; a problem with a second, worse optimum is explored around the best), run in chunks of 10 000 iterations until it has
+              the best optimizer result; a problem with a second, worse optimum is explored around the best), run in chunks
+              (10 000 iterations, then half the run so far each time, so the summaries stay cheap) until it has
               converged (R-hat <= 1.01 and bulk and tail ESS >= 100 per chain for every parameter, burn-in found),
               or until 36 hours have passed (then recorded as not converged); 95% credible intervals.
 No other time limits. Intervals are reported on the parameters' scales and as linear values. The JSON is written after
@@ -121,7 +122,11 @@ def run(path, name, threads, res, out):
         log(f'  metropolis {s.iterations} iterations, {chunks[-1]["seconds"]:.0f} s: max R-hat {chunks[-1]["max_rhat"]:.4f}, '
             f'flagged {chunks[-1]["flagged"]}')
         while (s.flagged or s.burn_in_failed) and time.time() - t < MCMC_LIMIT_S:
-            s = s.continue_(CHUNK, callback=Progress(f'metropolis, chunk {len(chunks) + 1}, iterations', 'acceptance'))
+            # chunks grow with the run (half its length so far): every continue_ summarises the whole chain, and
+            # with fixed chunks of 10 000 that bookkeeping came to dominate long runs (5 min per chunk at 2.7 million
+            # iterations); growing chunks do it a few dozen times in all, for at most 50% overshoot of convergence
+            nxt = max(CHUNK, s.iterations // 2)
+            s = s.continue_(nxt, callback=Progress(f'metropolis, chunk {len(chunks) + 1} ({nxt} iterations)', 'acceptance'))
             chunks.append(dict(iterations=s.iterations, seconds=time.time() - t, max_rhat=float(np.nanmax(s.rhat)),
                                min_ess=float(np.min(s.ess_bulk)), flagged=len(s.flagged), burn_in=s.burn_in))
             if True:  # after every chunk: iterations, R-hat, ESS
