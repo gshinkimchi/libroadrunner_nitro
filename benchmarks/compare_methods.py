@@ -5,7 +5,8 @@ Per problem, in the order given: a multistart fit (50 starts, the published para
 is recorded), then from its best point (if the profiles find a better one, the problem is refitted from it and
 profiled again, so every method starts from the best point found)
   profiles    profile likelihood of every parameter (95% intervals);
-  bootstrap   parametric bootstrap, 1000 replicates (95% percentile intervals);
+  bootstrap   parametric bootstrap, 1000 replicates (95% percentile intervals); if more than 5% are lost with one start
+              per replicate, again with 5 starts per replicate (both kept);
   metropolis  adaptive Metropolis without tempering, 4 chains all started at the best fit (as pyPESTO samples from
               the best optimizer result; a problem with a second, worse optimum is explored around the best), run in chunks
               (10 000 iterations, then half the run so far each time, so the summaries stay cheap) until it has
@@ -121,16 +122,7 @@ def run(path, name, threads, res, out):
     log(f'  profiles {row["profiles"]["seconds"]:.1f} s')
     save(res, out)
 
-    t = time.time()
-    log('  bootstrap: 1000 replicates')
-    bs = p.bootstrap(f.best, kind='parametric', n=1000, seed=1, level=0.95, threads=threads,
-                     callback=Progress('bootstrap, replicates finished', 'best objective'))
-    row['bootstrap'] = dict(seconds=time.time() - t, replicates=int(np.sum(np.asarray(bs.converged, dtype=bool))),
-                            n_failed=int(bs.n_failed),
-                            intervals=[[float(lo), float(hi)] for lo, hi in zip(bs.lower, bs.upper)],
-                            intervals_linear=[[to_lin(k, lo), to_lin(k, hi)] for k, (lo, hi) in enumerate(zip(bs.lower, bs.upper))],
-                            at_bound=[bool(v) for v in bs.at_bound])
-    log(f'  bootstrap {row["bootstrap"]["seconds"]:.1f} s ({row["bootstrap"]["replicates"]} replicates)')
+    run_bootstrap(p, f.best, threads, row, to_lin)
     save(res, out)
 
     t = time.time()
@@ -170,6 +162,49 @@ def run(path, name, threads, res, out):
     save(res, out)
 
 
+def bootstrap_once(p, theta, threads, to_lin, starts):
+    t = time.time()
+    log(f'  bootstrap: 1000 replicates, {starts} start(s) per replicate')
+    bs = p.bootstrap(theta, kind='parametric', n=1000, seed=1, level=0.95, threads=threads, n_starts=starts,
+                     callback=Progress('bootstrap, replicates finished', 'best objective'))
+    b = dict(seconds=time.time() - t, starts=starts, replicates=int(np.sum(np.asarray(bs.converged, dtype=bool))),
+             n_failed=int(bs.n_failed),
+             intervals=[[float(lo), float(hi)] for lo, hi in zip(bs.lower, bs.upper)],
+             intervals_linear=[[to_lin(k, lo), to_lin(k, hi)] for k, (lo, hi) in enumerate(zip(bs.lower, bs.upper))],
+             at_bound=[bool(v) for v in bs.at_bound])
+    log(f'  bootstrap {b["seconds"]:.1f} s ({b["replicates"]} of 1000 replicates kept)')
+    return b
+
+
+def run_bootstrap(p, theta, threads, row, to_lin):
+    """One start per replicate first; if more than 5% of the replicates are lost (a replicate fit that fails or
+    ends in a worse valley is left out, which makes the intervals too narrow), run it again with 5 starts per
+    replicate and report that one, keeping the first as bootstrap_1start."""
+    b = bootstrap_once(p, theta, threads, to_lin, 1)
+    if b['replicates'] < 950:
+        log(f'  {1000 - b["replicates"]} replicates lost with one start: again with 5 starts per replicate')
+        row['bootstrap_1start'] = b
+        b = bootstrap_once(p, theta, threads, to_lin, 5)
+    row['bootstrap'] = b
+
+
+def rerun_bootstrap(path, name, threads, res, out):
+    """--bootstrap-only: the bootstrap again, 5 starts per replicate, from the fit already in the results file;
+    the earlier one-start bootstrap is kept as bootstrap_1start."""
+    from roadrunner_nitro import fit
+    row = next(r for r in res['problems'] if r['problem'] == name)
+    p = fit.Problem.from_petab(os.path.join(path, name, 'v1', 'problem.yaml'))
+    unscale = {'lin': lambda v: v, 'log': np.exp, 'log10': lambda v: 10.0 ** v}
+    to_lin = lambda k, v: None if v is None else float(unscale[p.scales[k]](v))  # noqa: E731
+    log(f'{name}: bootstrap again from the fit in {out} (best {row["fit"]["best"]:.6f})')
+    if 'bootstrap' in row and row['bootstrap'].get('starts', 1) == 1:
+        row['bootstrap_1start'] = row['bootstrap']
+    row['bootstrap'] = bootstrap_once(p, np.asarray(row['fit']['x'], dtype=float), threads, to_lin, 5)
+    row['bootstrap']['rerun'] = dict(host=__import__('socket').gethostname(), threads=threads,
+                                     at=time.strftime('%Y-%m-%d %H:%M'))
+    save(res, out)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('problems')
@@ -177,6 +212,8 @@ def main():
     ap.add_argument('--out', required=True)
     ap.add_argument('--threads', type=int, default=12)
     ap.add_argument('--progress-every', type=float, default=60.0, help='seconds between progress lines')
+    ap.add_argument('--bootstrap-only', action='store_true',
+                    help='only the bootstrap again (5 starts per replicate) for problems already in --out')
     a = ap.parse_args()
     global PROGRESS_EVERY
     PROGRESS_EVERY = a.progress_every
@@ -185,6 +222,11 @@ def main():
         meta=dict(host=__import__('socket').gethostname(), threads=a.threads, chunk=CHUNK,
                   mcmc_limit_h=MCMC_LIMIT_S / 3600, nitro=__version__,
                   started=time.strftime('%Y-%m-%d %H:%M')), problems=[])
+    if a.bootstrap_only:
+        for n in a.names:
+            rerun_bootstrap(a.problems, n, a.threads, res, a.out)
+        log('all done')
+        return
     res['problems'] = [r for r in res['problems'] if r.get('done')]  # an unfinished problem is run again
     done = {r['problem'] for r in res['problems']}
     for n in a.names:
