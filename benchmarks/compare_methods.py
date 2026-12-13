@@ -167,7 +167,7 @@ def bootstrap_once(p, theta, threads, to_lin, starts):
     log(f'  bootstrap: 1000 replicates, {starts} start(s) per replicate')
     bs = p.bootstrap(theta, kind='parametric', n=1000, seed=1, level=0.95, threads=threads, n_starts=starts,
                      callback=Progress('bootstrap, replicates finished', 'best objective'))
-    b = dict(seconds=time.time() - t, starts=starts, replicates=int(np.sum(np.asarray(bs.converged, dtype=bool))),
+    b = dict(seconds=time.time() - t, starts=starts, replicates=1000 - int(bs.n_failed),
              n_failed=int(bs.n_failed),
              intervals=[[float(lo), float(hi)] for lo, hi in zip(bs.lower, bs.upper)],
              intervals_linear=[[to_lin(k, lo), to_lin(k, hi)] for k, (lo, hi) in enumerate(zip(bs.lower, bs.upper))],
@@ -181,7 +181,7 @@ def run_bootstrap(p, theta, threads, row, to_lin):
     ends in a worse valley is left out, which makes the intervals too narrow), run it again with 5 starts per
     replicate and report that one, keeping the first as bootstrap_1start."""
     b = bootstrap_once(p, theta, threads, to_lin, 1)
-    if b['replicates'] < 950:
+    if b['replicates'] < 950:  # replicates really left out (n_failed), not fits that stopped on the line search at the minimum
         log(f'  {1000 - b["replicates"]} replicates lost with one start: again with 5 starts per replicate')
         row['bootstrap_1start'] = b
         b = bootstrap_once(p, theta, threads, to_lin, 5)

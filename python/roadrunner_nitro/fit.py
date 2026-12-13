@@ -656,8 +656,11 @@ class FisherResult:
 @dataclass(repr=False)
 class BootstrapResult:
     """Bootstrap replicates: x (replicates x parameters, on the parameter scales), value (objective of each
-    replicate on its own data), converged; percentile intervals lower / upper and median over the converged
-    replicates; n_failed replicates left out; message: why each replicate's fit stopped. at_bound: the fit sits at
+    replicate on its own data), converged (the replicate is used: its fit ended at a minimum, including L-BFGS-B's
+    "no further decrease along the search direction", which there means the minimum is reached to the precision of
+    the integrated objective); percentile intervals lower / upper and median over the used replicates; n_failed
+    replicates left out (no evaluable point, evaluation budget used up, cancelled); message: why each replicate's fit
+    stopped. at_bound: the fit sits at
     a bound for that parameter, where replicates started from the fit tend to stay, so its interval can look
     narrow although the data do not determine it: check its profile."""
     ids: list

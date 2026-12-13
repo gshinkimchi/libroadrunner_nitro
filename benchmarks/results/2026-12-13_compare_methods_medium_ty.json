@@ -214,7 +214,7 @@
    },
    "bootstrap": {
     "seconds": 781.9274122714996,
-    "replicates": 508,
+    "replicates": 1000,
     "n_failed": 0,
     "intervals": [
      [
@@ -356,7 +356,8 @@
      false,
      false,
      false
-    ]
+    ],
+    "replicates_counted_by_converged_flag": 508
    },
    "metropolis": {
     "seconds": 8245.959348201752,
@@ -877,7 +878,7 @@
    },
    "bootstrap": {
     "seconds": 291.3439085483551,
-    "replicates": 883,
+    "replicates": 916,
     "n_failed": 84,
     "intervals": [
      [
@@ -1028,7 +1029,8 @@
      false,
      false,
      false
-    ]
+    ],
+    "replicates_counted_by_converged_flag": 883
    },
    "metropolis": {
     "seconds": 2207.146036863327,

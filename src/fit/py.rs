@@ -335,7 +335,8 @@ impl PyFitProblem {
     }
 
     /// Bootstrap from theta (a fit): a dict of ids, kind, level, x_opt, x (replicates x free parameters), value,
-    /// converged, lower, upper, median (percentile intervals over the converged replicates), n_failed. Each replicate
+    /// converged (used in the intervals: the replicate's fit ended at a minimum), lower, upper, median (percentile
+    /// intervals over those replicates), n_failed (the ones left out). Each replicate
     /// is fitted from theta (n_starts > 1: also from n_starts - 1 Latin hypercube points; global_method: after a
     /// global search of the box, with population and max_evals as for fit), the lowest objective kept.
     #[pyo3(signature = (theta_, kind="parametric", n=1000, seed=0, level=0.95, threads=0, callback=None, method="auto",
@@ -369,7 +370,7 @@ impl PyFitProblem {
         d.set_item("x_opt", arr(py, r.x_opt.clone(), &[nf])?)?;
         d.set_item("x", arr(py, r.replicates.iter().flat_map(|q| q.x.clone()).collect(), &[nr, nf])?)?;
         d.set_item("value", arr(py, r.replicates.iter().map(|q| q.nllh).collect(), &[nr])?)?;
-        d.set_item("converged", r.replicates.iter().map(|q| q.status.converged()).collect::<Vec<_>>())?;
+        d.set_item("converged", r.replicates.iter().map(|q| q.used()).collect::<Vec<_>>())?;
         d.set_item("message", r.replicates.iter().map(|q| q.status.message()).collect::<Vec<_>>())?;
         d.set_item("at_bound", r.at_bound.clone())?;
         d.set_item("lower", arr(py, r.lower.clone(), &[nf])?)?;

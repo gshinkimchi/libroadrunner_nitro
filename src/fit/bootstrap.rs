@@ -85,6 +85,16 @@ pub struct Replicate {
     pub status: Status,
 }
 
+impl Replicate {
+    /// Used in the intervals: the replicate's fit ended at a minimum. L-BFGS-B's "no further decrease along the
+    /// search direction" counts: started at the fit, it almost always means the minimum is reached to the precision
+    /// of the integrated objective (Boehm: 108 of 1000 replicates). Left out: no evaluable point, budget used up,
+    /// cancelled.
+    pub fn used(&self) -> bool {
+        !matches!(self.status, Status::Failed | Status::MaxEval | Status::Cancelled) && self.nllh.is_finite()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Bootstrap {
     pub ids: Vec<String>,
@@ -272,11 +282,7 @@ pub fn bootstrap(p: &Problem, theta: &[f64], o: &BootstrapOptions, progress: Opt
         }).collect()
     };
     let replicates = in_pool(o.threads, run)?;
-    // Replicates used: every one that ended at a minimum. L-BFGS-B's "no further decrease along the search
-    // direction" counts: started at the fit, it almost always means the minimum is reached to the precision of the
-    // integrated objective (Boehm: 108 of 1000 replicates). Left out: no evaluable point, budget used up, cancelled.
-    let ok: Vec<&Replicate> = replicates.iter()
-        .filter(|r| !matches!(r.status, Status::Failed | Status::MaxEval | Status::Cancelled) && r.nllh.is_finite()).collect();
+    let ok: Vec<&Replicate> = replicates.iter().filter(|r| r.used()).collect();
     let (a, b) = ((1.0 - o.level) / 2.0, (1.0 + o.level) / 2.0);
     let (mut lower, mut upper, mut median) = (vec![f64::NAN; n], vec![f64::NAN; n], vec![f64::NAN; n]);
     for k in 0..n {

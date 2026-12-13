@@ -829,11 +829,13 @@ instead of being reported as converged.)
         average is set by the bounds (a parameter without a prior is uniform on its scale within them), so its
         interval moves when the bounds move. The bootstrap refits from the best point, and its replicates can stay
         stuck along a flat direction: all of Liu's replicates returned the same value of \code{beta}, 1.57.
-  \item \textbf{The bootstrap losing replicates.} On Sneyd's model only 508 of the 1000 replicates ended at a minimum
-        (one local fit each, section~\ref{sec:intervals}), and the bootstrap intervals came out far narrower than the
-        profile's and Metropolis's, which agree with each other: \code{k1} 1.65 to 3.11 against 0.0026 to 7.29 and
-        0.0058 to 6.05. The replicates the data constrain least are the ones lost, so the survivors stay close to the
-        fit. Several starts per replicate (\code{n\_starts}) guard against it.
+  \item \textbf{The bootstrap staying near the fit.} On Sneyd's model the bootstrap used all 1000 replicates, and
+        its intervals still came out far narrower than the profile's and Metropolis's, which agree with each other:
+        \code{k1} 1.65 to 3.11 against 0.0026 to 7.29 and 0.0058 to 6.05. Each replicate is refitted from the best
+        point, and along the directions the data do not determine the new data give no reason to move far, so the
+        replicates stay close to the fit, as Liu's \code{beta} did. Where replicates are really lost (fits that could
+        not be evaluated or ran out of evaluations: 362 of 1000 on Oliveira's model), the ones lost are those the data constrain least,
+        and the intervals narrow further; several starts per replicate (\code{n\_starts}) guard against that.
 \end{enumerate}
 The profile interval is the one with a meaning that does not depend on the bounds: the values the data do not rule
 out (section~\ref{sec:stderr}). Where the methods disagree, it is the one to report, with its open sides, and the
