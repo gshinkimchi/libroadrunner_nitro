@@ -1,0 +1,110 @@
+12:00:20 [       1 s] Rahman_MBS2016: 9 parameters, 23 measurements; fit (50 starts)
+12:00:24 [       6 s]   fit 4.4 s, best 21.153486
+12:00:24 [       6 s]   profiles: 18 directions
+12:00:29 [      11 s]   profiles 5.1 s
+12:00:29 [      11 s]   bootstrap: 1000 replicates
+12:00:47 [      29 s]   bootstrap 18.5 s (995 replicates)
+12:00:47 [      29 s]   metropolis: chunks of 10000 iterations until converged (at most 36 h)
+12:00:50 [      31 s]   metropolis 10000 iterations, 2 s: max R-hat 1.7415, flagged 9
+12:00:52 [      34 s]   metropolis 20000 iterations, 5 s: max R-hat 1.4745, min ESS 8, flagged 9
+12:00:55 [      37 s]   metropolis 30000 iterations, 8 s: max R-hat 1.8551, min ESS 6, flagged 9
+12:00:59 [      40 s]   metropolis 40000 iterations, 11 s: max R-hat 1.7935, min ESS 6, flagged 9
+12:01:03 [      44 s]   metropolis 50000 iterations, 15 s: max R-hat 1.6438, min ESS 6, flagged 9
+12:01:06 [      48 s]   metropolis 60000 iterations, 19 s: max R-hat 1.5377, min ESS 7, flagged 9
+12:01:10 [      52 s]   metropolis 70000 iterations, 23 s: max R-hat 1.5905, min ESS 7, flagged 9
+12:01:15 [      57 s]   metropolis 80000 iterations, 28 s: max R-hat 1.3199, min ESS 10, flagged 9
+12:01:20 [      62 s]   metropolis 90000 iterations, 33 s: max R-hat 1.2273, min ESS 13, flagged 9
+12:01:26 [      67 s]   metropolis 100000 iterations, 38 s: max R-hat 1.1899, min ESS 17, flagged 9
+12:01:31 [      73 s]   metropolis 110000 iterations, 44 s: max R-hat 1.3533, min ESS 10, flagged 9
+12:01:37 [      79 s]   metropolis 120000 iterations, 50 s: max R-hat 1.3687, min ESS 10, flagged 9
+12:01:43 [      85 s]   metropolis 130000 iterations, 56 s: max R-hat 1.1684, min ESS 17, flagged 9
+12:01:51 [      93 s]   metropolis 140000 iterations, 64 s: max R-hat 1.1623, min ESS 34, flagged 9
+12:01:59 [     101 s]   metropolis 150000 iterations, 72 s: max R-hat 1.1135, min ESS 30, flagged 9
+12:02:08 [     109 s]   metropolis 160000 iterations, 80 s: max R-hat 1.1399, min ESS 37, flagged 9
+12:02:16 [     118 s]   metropolis 170000 iterations, 89 s: max R-hat 1.3747, min ESS 9, flagged 9
+12:02:25 [     127 s]   metropolis 180000 iterations, 98 s: max R-hat 1.3090, min ESS 11, flagged 9
+12:02:32 [     133 s]   metropolis 190000 iterations, 104 s: max R-hat 1.3083, min ESS 11, flagged 9
+12:02:41 [     143 s]   metropolis 200000 iterations, 113 s: max R-hat 1.3004, min ESS 11, flagged 9
+12:02:52 [     153 s]   metropolis 210000 iterations, 124 s: max R-hat 1.1796, min ESS 16, flagged 9
+12:03:02 [     164 s]   metropolis 220000 iterations, 135 s: max R-hat 1.2282, min ESS 14, flagged 9
+12:03:12 [     173 s]   metropolis 230000 iterations, 144 s: max R-hat 1.1402, min ESS 22, flagged 9
+12:03:24 [     186 s]   metropolis 240000 iterations, 157 s: max R-hat 1.1164, min ESS 25, flagged 9
+12:03:36 [     198 s]   metropolis 250000 iterations, 169 s: max R-hat 1.0952, min ESS 40, flagged 9
+12:03:48 [     209 s]   metropolis 260000 iterations, 180 s: max R-hat 1.0671, min ESS 61, flagged 9
+12:04:04 [     225 s]   metropolis 270000 iterations, 196 s: max R-hat 1.0957, min ESS 32, flagged 9
+12:04:20 [     242 s]   metropolis 280000 iterations, 213 s: max R-hat 1.0690, min ESS 44, flagged 9
+12:04:36 [     258 s]   metropolis 290000 iterations, 229 s: max R-hat 1.0383, min ESS 91, flagged 9
+12:04:48 [     269 s]   metropolis 300000 iterations, 240 s: max R-hat 1.0630, min ESS 73, flagged 9
+12:05:04 [     286 s]   metropolis 310000 iterations, 257 s: max R-hat 1.0288, min ESS 126, flagged 8
+12:05:17 [     299 s]   metropolis 320000 iterations, 270 s: max R-hat 1.0371, min ESS 104, flagged 9
+12:05:35 [     317 s]   metropolis 330000 iterations, 288 s: max R-hat 1.0282, min ESS 161, flagged 9
+12:05:53 [     334 s]   metropolis 340000 iterations, 305 s: max R-hat 1.0230, min ESS 166, flagged 8
+12:06:12 [     353 s]   metropolis 350000 iterations, 324 s: max R-hat 1.0289, min ESS 166, flagged 7
+12:06:31 [     373 s]   metropolis 360000 iterations, 344 s: max R-hat 1.0243, min ESS 182, flagged 7
+12:06:50 [     392 s]   metropolis 370000 iterations, 363 s: max R-hat 1.0159, min ESS 211, flagged 7
+12:07:11 [     412 s]   metropolis 380000 iterations, 383 s: max R-hat 1.0244, min ESS 206, flagged 6
+12:07:32 [     434 s]   metropolis 390000 iterations, 405 s: max R-hat 1.0239, min ESS 227, flagged 6
+12:07:52 [     454 s]   metropolis 400000 iterations, 425 s: max R-hat 1.0208, min ESS 206, flagged 6
+12:08:14 [     475 s]   metropolis 410000 iterations, 446 s: max R-hat 1.0237, min ESS 205, flagged 6
+12:08:35 [     497 s]   metropolis 420000 iterations, 468 s: max R-hat 1.0194, min ESS 276, flagged 6
+12:09:02 [     524 s]   metropolis 430000 iterations, 495 s: max R-hat 1.0249, min ESS 249, flagged 5
+12:09:25 [     547 s]   metropolis 440000 iterations, 518 s: max R-hat 1.0101, min ESS 305, flagged 6
+12:09:46 [     567 s]   metropolis 450000 iterations, 538 s: max R-hat 1.0150, min ESS 307, flagged 6
+12:10:17 [     599 s]   metropolis 460000 iterations, 570 s: max R-hat 1.0113, min ESS 352, flagged 5
+12:10:47 [     629 s]   metropolis 470000 iterations, 600 s: max R-hat 1.0116, min ESS 368, flagged 2
+12:11:10 [     652 s]   metropolis 480000 iterations, 623 s: max R-hat 1.0098, min ESS 348, flagged 3
+12:11:32 [     674 s]   metropolis 490000 iterations, 645 s: max R-hat 1.0092, min ESS 334, flagged 4
+12:12:02 [     704 s]   metropolis 500000 iterations, 675 s: max R-hat 1.0125, min ESS 339, flagged 2
+12:12:24 [     726 s]   metropolis 510000 iterations, 697 s: max R-hat 1.0159, min ESS 363, flagged 2
+12:12:55 [     757 s]   metropolis 520000 iterations, 728 s: max R-hat 1.0108, min ESS 418, flagged 4
+12:13:27 [     789 s]   metropolis 530000 iterations, 760 s: max R-hat 1.0109, min ESS 435, flagged 4
+12:13:51 [     812 s]   metropolis 540000 iterations, 783 s: max R-hat 1.0163, min ESS 326, flagged 5
+12:14:23 [     845 s]   metropolis 550000 iterations, 815 s: max R-hat 1.0142, min ESS 397, flagged 3
+12:14:54 [     876 s]   metropolis 560000 iterations, 847 s: max R-hat 1.0157, min ESS 416, flagged 1
+12:15:26 [     907 s]   metropolis 570000 iterations, 878 s: max R-hat 1.0124, min ESS 472, flagged 1
+12:15:58 [     940 s]   metropolis 580000 iterations, 911 s: max R-hat 1.0096, min ESS 497, flagged 1
+12:16:32 [     973 s]   metropolis 590000 iterations, 944 s: max R-hat 1.0137, min ESS 500, flagged 1
+12:17:05 [    1007 s]   metropolis 600000 iterations, 978 s: max R-hat 1.0131, min ESS 498, flagged 1
+12:17:37 [    1039 s]   metropolis 610000 iterations, 1010 s: max R-hat 1.0107, min ESS 564, flagged 1
+12:18:12 [    1073 s]   metropolis 620000 iterations, 1044 s: max R-hat 1.0120, min ESS 576, flagged 1
+12:18:46 [    1108 s]   metropolis 630000 iterations, 1079 s: max R-hat 1.0104, min ESS 596, flagged 1
+12:19:21 [    1143 s]   metropolis 640000 iterations, 1114 s: max R-hat 1.0090, min ESS 604, flagged 1
+12:19:57 [    1179 s]   metropolis 650000 iterations, 1150 s: max R-hat 1.0086, min ESS 588, flagged 1
+12:20:37 [    1218 s]   metropolis 660000 iterations, 1189 s: max R-hat 1.0077, min ESS 648, flagged 0
+12:20:37 [    1218 s]   metropolis converged after 660000 iterations, 1189 s
+12:20:37 [    1218 s] Boehm_JProteomeRes2014: 9 parameters, 48 measurements; fit (50 starts)
+12:20:39 [    1221 s]   fit 2.4 s, best 138.222143
+12:20:39 [    1221 s]   profiles: 18 directions
+12:20:42 [    1224 s]   profiles 3.1 s
+12:20:42 [    1224 s]   bootstrap: 1000 replicates
+12:21:06 [    1248 s]   bootstrap 24.1 s (958 replicates)
+12:21:06 [    1248 s]   metropolis: chunks of 10000 iterations until converged (at most 36 h)
+12:21:10 [    1252 s]   metropolis 10000 iterations, 4 s: max R-hat 1.0116, flagged 2
+12:21:15 [    1257 s]   metropolis 20000 iterations, 9 s: max R-hat 1.0036, min ESS 1476, flagged 0
+12:21:15 [    1257 s]   metropolis converged after 20000 iterations, 9 s
+12:21:16 [    1257 s] Liu_IFACPapersOnLine2025: 9 parameters, 100 measurements; fit (50 starts)
+12:21:19 [    1261 s]   fit 3.6 s, best 723.357492
+12:21:19 [    1261 s]   profiles: 18 directions
+12:21:22 [    1264 s]   profiles 3.1 s
+12:21:22 [    1264 s]   bootstrap: 1000 replicates
+12:21:58 [    1300 s]   bootstrap 35.9 s (975 replicates)
+12:21:58 [    1300 s]   metropolis: chunks of 10000 iterations until converged (at most 36 h)
+12:22:04 [    1306 s]   metropolis 10000 iterations, 6 s: max R-hat 1.1178, flagged 9
+12:22:11 [    1313 s]   metropolis 20000 iterations, 13 s: max R-hat 1.0348, min ESS 94, flagged 9
+12:22:19 [    1321 s]   metropolis 30000 iterations, 21 s: max R-hat 1.0262, min ESS 216, flagged 6
+12:22:27 [    1328 s]   metropolis 40000 iterations, 29 s: max R-hat 1.0098, min ESS 400, flagged 3
+12:22:36 [    1337 s]   metropolis 50000 iterations, 37 s: max R-hat 1.0076, min ESS 462, flagged 1
+12:22:45 [    1346 s]   metropolis 60000 iterations, 47 s: max R-hat 1.0079, min ESS 639, flagged 1
+12:22:56 [    1358 s]   metropolis 70000 iterations, 58 s: max R-hat 1.0088, min ESS 666, flagged 1
+12:23:07 [    1369 s]   metropolis 80000 iterations, 69 s: max R-hat 1.0100, min ESS 783, flagged 0
+12:23:07 [    1369 s]   metropolis converged after 80000 iterations, 69 s
+12:23:07 [    1369 s] Blasi_CellSystems2016: 9 parameters, 252 measurements; fit (50 starts)
+12:23:07 [    1369 s]   fit 0.0 s, best -1090.561825
+12:23:07 [    1369 s]   profiles: 18 directions
+12:23:07 [    1369 s]   profiles 0.0 s
+12:23:07 [    1369 s]   bootstrap: 1000 replicates
+12:23:08 [    1369 s]   bootstrap 0.2 s (1000 replicates)
+12:23:08 [    1369 s]   metropolis: chunks of 10000 iterations until converged (at most 36 h)
+12:23:09 [    1370 s]   metropolis 10000 iterations, 1 s: max R-hat 1.0054, flagged 0
+12:23:09 [    1370 s]   metropolis converged after 10000 iterations, 1 s
+12:23:09 [    1370 s] all done

@@ -69,8 +69,8 @@ result.plot()                  # the data and the fitted curve (needs matplotlib
 \end{lstlisting}
 \begin{lstlisting}[style=out]
 Fit of 2 parameters to 10 data points (9 of 10 starts reached the best fit)
-  k1 = 0.47004    +0.047/-0.043    (95% interval 0.4275 to 0.5168)
-  k2 = 0.18585    +0.023/-0.021    (95% interval 0.1652 to 0.2091)
+  k1 = 0.47004    +0.055/-0.05     (95% interval 0.4204 to 0.5255)
+  k2 = 0.18585    +0.028/-0.024    (95% interval 0.1618 to 0.2135)
   measurement error estimated from the scatter of the data: 0.7813
   AIC 27.2125, AICc 31.2125, BIC 28.1202
 \end{lstlisting}
@@ -96,10 +96,12 @@ The values $k_1 = k_2 = 1$ in the model are only where the search starts. The ou
         good. Rate constants are fitted on a log scale, so the interval is not symmetric about the value. A
         parameter that cannot be estimated from the data is reported as ``not identifiable from these data'' instead of
         with an interval.
-  \item[+0.047/-0.043] How far the 95\% interval reaches above and below the value, for reading the
-        uncertainty at a glance. When the two sides are equal it is written \code{+/- 0.0048}. It is the
+  \item[+0.055/-0.05] How far the 95\% interval reaches above and below the value, for reading the
+        uncertainty at a glance. When the two sides are equal it is written \code{+/- 0.0025}. It is the
         half-width of the interval, about twice the standard error that lmfit and many other programs print
-        after +/-; the standard errors are in \code{result.stderr} (section~\ref{sec:shortresult}).
+        after +/-; the standard errors are in \code{result.stderr} (section~\ref{sec:shortresult}). With the
+        measurement error estimated from the data, as here, the multiplier is a little more than 2 (2.31 for these
+        10 points), for the reason section~\ref{sec:curveband} explains.
   \item[measurement error] The intervals depend on how noisy the data are. Unless you give the error, it is
         estimated from how far the data lie from the fitted curve (section~\ref{sec:sigma}). With priors the
         line reads ``estimated with the parameters'' (section~\ref{sec:shortpriors}).
@@ -303,7 +305,11 @@ model's values, or the starting values given, are the first starting point.
 
 The confidence intervals depend on the size of the measurement error (its standard deviation). Unless you give
 it, one error is estimated from the scatter of the data around the fit, as \code{scipy.optimize.curve\_fit}
-and lmfit do. To give it:
+and lmfit do. With priors it is instead estimated together with the parameters (section~\ref{sec:shortpriors}).
+Section~\ref{sec:likelihood} explains both ways, and why they give the same fit when there is one error. An error
+estimated from the data is itself uncertain, so the intervals and bands then use Student's $t$ multiplier with
+$n - k$ degrees of freedom ($n$ data points, $k$ parameters; \code{result.dof}) instead of 1.96: slightly wider with
+few points, the same with many (section~\ref{sec:curveband}). With the error given, they use 1.96. To give it:
 
 \begin{lstlisting}[language=Python]
 fit.fit_model(model, data, ['k1', 'k2'], sigma=0.5)                       # every column
@@ -374,9 +380,9 @@ print(result)
 \end{lstlisting}
 \begin{lstlisting}[style=out]
 Fit of 3 parameters to 21 data points (10 of 10 starts reached the best fit)
-  k1 = 0.49284    +0.007/-0.0069   (95% interval 0.4859 to 0.4998)
-  k2 = 0.29536    +/- 0.0048       (95% interval 0.2906 to 0.3002)
-  k3 = 0.097288   +0.0024/-0.0023  (95% interval 0.09498 to 0.09965)
+  k1 = 0.49284    +0.0075/-0.0074  (95% interval 0.4854 to 0.5003)
+  k2 = 0.29536    +0.0052/-0.0051  (95% interval 0.2903 to 0.3005)
+  k3 = 0.097288   +/- 0.0025       (95% interval 0.09482 to 0.09982)
   measurement error estimated from the scatter of the data: 0.2431
   AIC 4.96327, AICc 7.46327, BIC 9.14136
 \end{lstlisting}
@@ -525,7 +531,8 @@ plots.
 The intervals say how precisely each parameter can be estimated from the data. A \emph{prediction band} carries that uncertainty
 over to the model's output: at each time, the range the fitted curve could take given what the data say about
 the parameters. It answers questions the intervals cannot answer directly, such as how well the model predicts
-\code{S1} at a time where nothing was measured. For the first fit:
+\code{S1} at a time where nothing was measured. Section~\ref{sec:curveband} explains how a band is worked out and how
+to read it; this section shows how to compute one. For the first fit:
 
 \begin{lstlisting}[language=Python]
 bands = result.prediction_bands()   # 95% bands of each measured quantity
@@ -537,7 +544,7 @@ result.plot(bands='linear')         # data, fit, and the band shaded
 \end{lstlisting}
 \begin{lstlisting}[style=out]
 <PredictionBands: 1 output(s) at 201 points, 95%, linearized>
-23.133 23.734 24.335
+23.027 23.734 24.441
 \end{lstlisting}
 
 \begin{figure}[ht]
@@ -548,7 +555,7 @@ prediction band shaded.}
 \label{fig:bands}
 \end{figure}
 
-At time 15 the fitted \code{S1} is 23.73, and with 95\% confidence the true curve lies between 23.13 and 24.34
+At time 15 the fitted \code{S1} is 23.73, and with 95\% confidence the true curve lies between 23.03 and 24.44
 there. The band is narrowest where the data pin the curve down and has no width at time 0, where \code{S1} is 0
 whatever the parameters are (figure~\ref{fig:bands}).
 
@@ -564,10 +571,16 @@ whatever the parameters are (figure~\ref{fig:bands}).
         far from linear in its parameters, or a parameter is poorly estimated. The bootstrap is kept in
         \code{result.bootstrap\_result} and used again by later calls. \code{threads} limits the cores it uses
         (default 0: all).
+  \item \code{'posterior'}: the curves at 1000 draws of a posterior sample (chapter~\ref{ch:sampling}), the
+        middle 95\% of them a credible band (section~\ref{sec:posteriorbands}).
 \end{itemize}
 
-For the first fit the two agree: at time 15 the bootstrap band is 23.16 to 24.37 (median 23.73). When they
-disagree, trust the bootstrap.
+For the first fit the two are close: at time 15 the bootstrap band is 23.16 to 24.37 (median 23.73), a little
+narrower than the linear band, 23.03 to 24.44. The difference is the measurement error. The bootstrap simulates its
+data sets with the error estimated from the fit, as if it were exact, while the linear band allows for that estimate
+being uncertain (below). With few data points and an estimated error, the bootstrap band is therefore slightly too
+narrow. When the two differ for other reasons, because the model is far from linear in its parameters, trust the
+bootstrap.
 
 \paragraph{The result.} \code{prediction\_bands} returns a \code{PredictionBands}: \code{x} (the times, or the
 values of x for a fit with \code{x=}), \code{outputs} (the measured quantities), and \code{value},
@@ -579,14 +592,18 @@ Options: \code{level} (default the fit's, 0.95), \code{points} (default 201) and
 data time or largest x). With \code{x=} (section~\ref{sec:xvar}) the band runs over x.
 
 \paragraph{What a band is not.} It is a band for the model's curve, not for new measurements: a new measurement
-also carries its own noise, so it scatters more widely than the band. And it is only as good as the model: if the
+also carries its own noise, so it scatters more widely than the band (\code{noise=True} on a bootstrap or
+posterior band includes it: section~\ref{sec:posteriorbands}). And it is only as good as the model: if the
 residuals show a pattern (section~\ref{sec:residuals}), the band of a wrong model is narrow around the wrong
 curve.
 
-\paragraph{When the error is estimated,} as in this fit, the band is slightly too narrow with few data points,
-because it treats the estimated error as exact (as the intervals do; section~\ref{sec:sigma}). In a test over
-1000 simulated data sets like this one (10 points, 2 parameters), 95\% bands held the true curve 95.1\% of the
-time when the error was known and 91.5\% when it was estimated.
+\paragraph{When the error is estimated,} as in this fit, the band uses Student's $t$ multiplier with $n - k$
+degrees of freedom instead of 1.96 (\code{result.dof}; 2.31 here, for 10 points and 2 parameters), like the
+intervals (section~\ref{sec:sigma}). The estimated error is itself uncertain, and with 1.96 the band would be too
+narrow. In a test over 1000 simulated data sets like this one, 95\% bands held the true curve at time 15 in 95.3\%
+of them with the error estimated and the $t$ multiplier, and in 95.5\% with the error known; with the error estimated
+but 1.96 as the multiplier, in only 91.7\%. Section~\ref{sec:curveband} explains why. A band of \code{result.problem} computed directly
+(\code{Problem.prediction\_bands}) treats the error as known unless given \code{dof=result.dof}.
 
 \section{Fitting a function}
 \label{sec:function}
@@ -640,9 +657,9 @@ print(result)
 \end{lstlisting}
 \begin{lstlisting}[style=out]
 Fit of 3 parameters to 100 data points (5 of 10 starts reached the best fit)
-  a = 0.50193    +/- 0.0071       (95% interval 0.4948 to 0.5091)
+  a = 0.50193    +/- 0.0072       (95% interval 0.4947 to 0.5092)
   k = 3.997      +/- 0.01         (95% interval 3.987 to 4.007)
-  b = 0.30066    +/- 0.0062       (95% interval 0.2945 to 0.3068)
+  b = 0.30066    +/- 0.0062       (95% interval 0.2944 to 0.3069)
   measurement error estimated from the scatter of the data: 0.01729
   AIC -522.749, AICc -522.328, BIC -512.329
 \end{lstlisting}
@@ -724,8 +741,8 @@ print(result)
 \end{lstlisting}
 \begin{lstlisting}[style=out]
 Fit of 2 parameters to 8 data points (10 of 10 starts reached the best fit)
-  Vmax = 2.0034     +0.033/-0.032    (95% interval 1.971 to 2.036)
-  Km   = 0.49603    +0.037/-0.034    (95% interval 0.4616 to 0.533)
+  Vmax = 2.0034     +0.041/-0.04     (95% interval 1.964 to 2.044)
+  Km   = 0.49603    +0.047/-0.043    (95% interval 0.4535 to 0.5426)
   measurement error estimated from the scatter of the data: 0.02477
   AIC -32.7707, AICc -26.7707, BIC -32.5324
 \end{lstlisting}
@@ -751,8 +768,8 @@ print(result)
 \end{lstlisting}
 \begin{lstlisting}[style=out]
 Fit of 2 parameters to 8 data points (10 of 10 starts reached the best fit)
-  Vm = 3.998      +/- 0.037        (95% interval 3.961 to 4.035)
-  K  = 2.0085     +0.087/-0.083    (95% interval 1.925 to 2.095)
+  Vm = 3.998      +0.047/-0.046    (95% interval 3.952 to 4.045)
+  K  = 2.0085     +0.11/-0.1       (95% interval 1.905 to 2.118)
   measurement error estimated from the scatter of the data: 0.05053
   AIC -21.3604, AICc -15.3604, BIC -21.122
 \end{lstlisting}
@@ -1338,7 +1355,8 @@ multistart fit do not agree, try a global method, and on a hard problem try more
 
 There are three kinds of interval. Profile likelihood is the most reliable of the three for nonlinear models, and
 shows which parameters can be estimated from the data. The bootstrap gives the distribution of the estimates over replicate data
-sets. Fisher intervals are an instant approximation.
+sets. Fisher intervals are an instant approximation. Section~\ref{sec:samplewhich} compares profiles, the bootstrap and
+sampling on benchmark problems, with their times, and says which to use.
 
 \subsection{Profile likelihood}
 
@@ -1483,26 +1501,52 @@ fit sits; their profiles in figure~\ref{fig:profiles} show the data do not bound
 \label{fig:bootstrap}
 \end{figure}
 
-\paragraph{Two kinds of replicate.} \code{kind} chooses how the replicate data sets are made:
+\paragraph{Three kinds of replicate.} \code{kind} chooses how the replicate data sets are made.
+Section~\ref{sec:bootstrap} goes through each, step by step, on a straight line.
 
 \begin{center}
 \begin{tabularx}{\textwidth}{lY}
 \toprule
 \code{kind} & Each replicate data set \\
 \midrule
-\code{'parametric'} (default) & is simulated from the fit, with noise drawn from the problem's noise model \\
+\code{'parametric'} (default) & is the fit at \code{theta} plus new random noise from the problem's noise model:
+  for each measurement, a draw from a normal (or Laplace) distribution with that measurement's $\sigma$, added on the
+  observable's scale (the log scale for a log-transformed observable) \\
+\code{'residual'} & is the fit at \code{theta} plus the fit's own residuals, drawn at random with replacement. The
+  residuals are first standardized (each divided by its measurement's $\sigma$, on the observable's scale), centred
+  on 0 and scaled by $\sqrt{n/(n-k)}$ for the $k$ fitted parameters; a drawn residual is multiplied by the $\sigma$
+  of the measurement it is added to \\
 \code{'nonparametric'} & is drawn from the measurements themselves, with replacement: each measurement may appear
-  several times or not at all \\
+  several times or not at all (done with weights: a measurement drawn twice counts twice in the objective) \\
 \bottomrule
 \end{tabularx}
 \end{center}
 
-The nonparametric bootstrap needs no noise model, but it treats every measurement as independent of the others
-and ignores the structure of a time course, and it does poorly on small data sets. In a test with a
-two-parameter model, 1000 synthetic data sets of 20 measurements each and 1000 replicates per data set, 95\%
-parametric intervals contained the true values 93.8\% of the time for both parameters, about as often as Fisher
-intervals (94.1\% and 94.2\%). Nonparametric intervals did so 91.7\% and 94.8\% of the time. Prefer the
-parametric bootstrap when there are few measurements.
+The parametric bootstrap assumes the noise model is right, size and shape. The residual bootstrap takes the shape of
+the noise from the data, so it suits noise that is clearly not normal, but it assumes the standardized errors are
+interchangeable, which a model that leaves a pattern in the residuals breaks. The nonparametric bootstrap assumes
+nothing about the noise, but it changes which measurements each replicate has, treats them all as independent (which
+ignores the structure of a time course), and does poorly on small data sets. In a test with a two-parameter model,
+1000 synthetic data sets of 20 measurements each and 1000 replicates per data set, 95\% intervals contained the true
+values this often (the same data sets for every kind):
+
+\begin{center}
+\begin{tabular}{lrr}
+\toprule
+Interval & first parameter & second parameter \\
+\midrule
+parametric bootstrap & 93.8\% & 93.8\% \\
+residual bootstrap & 92.7\% & 93.0\% \\
+nonparametric bootstrap & 90.1\% & 93.4\% \\
+Fisher interval & 94.1\% & 94.2\% \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The noise in this test was normal, which favours the parametric bootstrap. Use it by default; use \code{'residual'}
+when the residuals are clearly not normal (section~\ref{sec:residuals}); and keep \code{'nonparametric'} for large
+data sets or as a check that assumes nothing about the noise. (The test is \code{bootstrap\_coverage} in the
+library's tests.)
 
 \paragraph{How many replicates.} Use at least 1000, the default (\code{n}). A 95\% percentile interval is set by
 the most extreme 2.5\% of the estimates at each end, so with fewer replicates its ends are noisy and it is too
@@ -1547,10 +1591,14 @@ straight line in section~\ref{sec:stderr}.
 \code{p.fisher(theta, level=0.95)} gives Wald intervals from the Fisher information at \code{theta}. The
 curvature of the objective at the optimum says how sharply the fit gets worse as the parameters move, and so how
 far they can move: the covariance of the estimates is the inverse of the Hessian of the objective. The Hessian is
-approximated by $J^\mathsf{T} J$ (the Gauss-Newton approximation), where $J$ is the Jacobian of the residuals,
+approximated by $\mathbf{J}^\mathsf{T} \mathbf{J}$ (the Gauss-Newton approximation), where $\mathbf{J}$ is the
+Jacobian of the residuals,
 (data $-$ model)$/\sigma$, with respect to the parameters; it is exact for a model linear in its parameters and
-good near an optimum that fits the data well. The interval of each parameter is its estimate plus or minus 1.96
-standard deviations (for 95\%).
+good near an optimum that fits the data well. The interval of each parameter is its estimate plus or minus a
+multiplier times its standard deviation: at 95\%, 1.96 when the measurement error is known, and Student's $t$ with
+$n - k$ degrees of freedom when it was estimated from the same data (2.31 for the first fit's 10 points and 2
+parameters; section~\ref{sec:curveband}). \code{Problem.fisher(theta, level, dof=...)} takes the degrees of
+freedom; \code{fit\_model} passes them itself.
 
 The intervals come at no extra cost, from one evaluation of the residuals and their Jacobian, so
 \code{fit\_model} reports them with every fit. Its \code{fisher} attribute is the Fisher result:
@@ -1561,8 +1609,8 @@ print(result.fisher)
 \end{lstlisting}
 \begin{lstlisting}[style=out]
 <fit.FisherResult: 95% intervals>
-  k1: [0.427513, 0.516807]
-  k2: [0.16518, 0.209117]
+  k1: [0.420414, 0.525534]
+  k2: [0.161776, 0.213517]
 \end{lstlisting}
 
 These are the intervals printed in section~\ref{sec:firstfit}.
@@ -1584,7 +1632,7 @@ they should for rate constants; on a linear scale (\code{'lin'}) an interval can
 that must be positive. Use them for a quick look, and confirm with the profile.
 
 \paragraph{Not identifiable.} A parameter involved in a direction along which the objective has essentially no
-curvature (an eigenvalue of $J^\mathsf{T} J$ below $10^{-10}$ of the largest) is reported as not identifiable:
+curvature (an eigenvalue of $\mathbf{J}^\mathsf{T} \mathbf{J}$ below $10^{-10}$ of the largest) is reported as not identifiable:
 its standard deviation and interval are infinite and the printout says ``(not identifiable)''. A parameter that
 can be estimated only poorly from the data is not flagged: it gets a finite but very wide interval, which may be far from the
 truth. The profile shows such parameters reliably.

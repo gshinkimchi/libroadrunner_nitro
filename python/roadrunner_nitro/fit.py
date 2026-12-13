@@ -47,13 +47,15 @@ and SHADE (`global_method=`). Refused with an error: delayed events, delays and 
 """
 from dataclasses import dataclass, field, replace
 import os
+from statistics import NormalDist
+import warnings
 
 import numpy as np
 
 from . import core
 
 __all__ = ['fit_model', 'ModelFit', 'ModelFitter', 'Problem', 'FitResult', 'FisherResult', 'ProfileResult',
-           'BootstrapResult', 'PredictionBands']
+           'BootstrapResult', 'PredictionBands', 'SampleResult', 'LaplaceResult']
 
 
 def _unscale(scale, x):
@@ -305,21 +307,32 @@ class Problem:
         return df
 
     def prediction_bands(self, theta, outputs, times, condition, preequilibration=None, method='linear', level=0.95,
-                         cov=None, ensemble=None):
+                         cov=None, ensemble=None, dof=None, noise=False, draws=1000, seed=0):
         """Confidence bands of model outputs at theta: each output (an observable id, or a formula over model
         symbols such as 'S1' or 'S1 + S2') at each time (inf: the steady state) in a condition, optionally started from
         the steady state of a pre-equilibration condition. method 'linear': from a covariance of theta (cov; default
         the Fisher covariance at theta, least-squares problems), the output +/- z sd with sd from the output's exact
         derivatives; fast, exact for a model linear in its parameters. method 'ensemble': the outputs simulated at
-        each parameter vector of `ensemble` (a BootstrapResult, whose converged replicates are used, or an array
-        members x parameters on the parameter scales), with their median and percentile interval; valid for
-        nonlinear models. Bands of the model output, without measurement noise. Computed by the library (C:
-        fitCreatePrediction). Returns PredictionBands."""
+        each parameter vector of `ensemble` (a BootstrapResult, whose converged replicates are used, a SampleResult,
+        or an array members x parameters on the parameter scales), with their median and percentile interval; valid
+        for nonlinear models. method 'posterior': the same with posterior draws (ensemble a SampleResult of this
+        problem, or an array of its draws): a credible band, the range the model output takes over the posterior;
+        theta is then not used. Of a SampleResult, `draws` draws are used (default 1000), evenly spaced over its
+        pooled samples (all of them when it has fewer). dof: for method 'linear' when the measurement error was
+        estimated from the same data, its degrees of freedom (measurements less estimated parameters): z is then
+        Student's t quantile rather than the normal one (see fisher).
+
+        Bands of the model output, without measurement noise, unless noise=True (ensemble methods only): each
+        member's output then gets one draw of its observable's noise (normal or Laplace, on the observable's scale,
+        with the sigma the noise model gives at that member), from `seed`. The band then covers new measurements:
+        with posterior draws it is the posterior predictive band, and about `level` of the data should lie inside it
+        when the model and its noise model fit. Every output must then be an observable (a formula has no noise
+        model). Computed by the library (C: fitCreatePrediction). Returns PredictionBands."""
         outputs = [outputs] if isinstance(outputs, str) else list(outputs)
         times = np.atleast_1d(np.asarray(times, dtype=float))
         points = [(condition, preequilibration or '', o, float(t)) for t in times for o in outputs]
         return _bands(self, self._p.prediction(points), self._theta(theta), times, outputs, method, level, cov, ensemble,
-                      'time')
+                      'time', dof, noise=noise, draws=draws, seed=seed)
 
     def plot_residuals(self, theta, standardized=True, kind='time', ax=None):
         """Plot the residuals at theta, one colour per observable: kind 'time' (against time; steady-state
@@ -381,19 +394,129 @@ class Problem:
 
     def bootstrap(self, theta, kind='parametric', n=1000, seed=0, level=0.95, threads=0, callback=None, method='auto'):
         """Bootstrap from theta (usually fit(...).best): n replicate data sets, each fitted again from theta, and
-        percentile intervals from the spread of the estimates. kind 'parametric' simulates each data set from the
-        fit with its noise model; 'nonparametric' resamples the measurements with replacement (with few data
-        points it tends to give intervals that are too short). Replicates run in parallel; the same seed gives the
+        percentile intervals from the spread of the estimates. kind 'parametric' (default) simulates each data set
+        from the fit with its noise model (new noise of the fitted size, normal or Laplace); 'residual' adds the
+        fit's own residuals to the fit, drawn with replacement (standardized by each measurement's sigma, centred,
+        and scaled by sqrt(n / (n - k))), keeping the real shape of the noise; 'nonparametric' resamples the
+        measurements themselves with replacement (with few data points it tends to give intervals that are too
+        short). The manual's section on the bootstrap explains each step by step. Replicates run in parallel; the same seed gives the
         same result whatever the number of threads. callback(finished, total, best) and method (the replicates'
         local optimizer) as for fit."""
         d = self._p.bootstrap(self._theta(theta), str(kind), int(n), int(seed), float(level), int(threads), callback,
                               str(method))
         return BootstrapResult(scales=self.scales, **d)
 
-    def fisher(self, theta, level=0.95):
-        """Fisher-information (Wald) intervals at theta, from the Gauss-Newton Hessian J^T J of the residuals."""
-        d = self._p.fisher(self._theta(theta), float(level))
+    def fisher(self, theta, level=0.95, dof=None):
+        """Fisher-information (Wald) intervals at theta, from the Gauss-Newton Hessian J^T J of the residuals: the
+        estimate +/- a multiplier times its standard error. With the measurement errors known (dof None), the
+        multiplier is the normal quantile (1.96 at 95%). When an error was estimated from the same data, give dof,
+        its degrees of freedom (measurements less estimated parameters): the multiplier is then Student's t quantile
+        (2.26 at 95% for 9), which keeps the intervals at their confidence level although the error is uncertain
+        too. fit_model does this itself (ModelFit.dof)."""
+        d = self._p.fisher(self._theta(theta), float(level), None if dof is None else float(dof))
         return FisherResult(scales=self.scales, **d)
+
+    def laplace(self, theta=None, level=0.95, seed=0, threads=0):
+        """Laplace approximation: the posterior as a Gaussian centred at theta (an optimum; None fits first with this
+        seed), with covariance the inverse of the objective's Hessian there (likelihood and priors, so it works with
+        estimated noise and priors too). Seconds instead of minutes, and good when the posterior is close to Gaussian;
+        poorly determined parameters (flat directions of the objective) are listed, and for them it says little.
+        Returns a LaplaceResult."""
+        if theta is None:
+            theta = self.fit(seed=seed, threads=threads).best
+        elif isinstance(theta, FitResult):
+            theta = theta.best
+        d = self._p.laplace(self._theta(theta))
+        return LaplaceResult(scales=self.scales, bounds=self.bounds, level=float(level), **d)
+
+    def sample(self, n=None, chains=4, start=None, temperatures=6, burn_in='auto', seed=0, threads=0, level=0.95,
+               hpd=False, thin=1, max_temperature=1e3, callback=None, proposal='laplace', method='metropolis', warmup=1000,
+               max_depth=10, target_accept=0.8):
+        """Samples of the posterior: the likelihood times the priors, on the parameters' scales (a parameter without a
+        prior is uniform within its bounds on its scale). Gives credible intervals, the joint shape of the
+        uncertainty (correlations, curved or several-moded regions) and diagnostics that say whether to trust it.
+
+        n: iterations per chain. chains: independent chains (at least 2 for R-hat; 4 by default). start: where the
+        chains begin: None (default) fits first (a multistart fit with this seed) and starts them at its best
+        distinct optima; a FitResult does the same with that fit; one point or a list of points (on the parameters'
+        scales). temperatures: chains per ensemble in the parallel-tempering ladder that lets the sampler cross
+        between separate modes (1: plain adaptive Metropolis). burn_in: 'auto' (the later of Geweke's test and the
+        iteration by which every chain's log posterior has reached the median of the chains' second halves, so that a
+        chain started at a poorer optimum is held back until it has joined the others) or a number of iterations to
+        drop. level, hpd: the credible level, and highest-density intervals instead of equal-tailed
+        ones. callback(done, total, acceptance) is called about 100 times; returning True stops the run early (the
+        samples so far are kept). Chains run in parallel; the same seed gives the same samples whatever the number of
+        threads. Continue a run with SampleResult.continue_(n).
+
+        method: 'metropolis' (default): adaptive Metropolis inside parallel tempering, as described above; n defaults to
+        10 000. 'nuts': the No-U-Turn sampler (Hamiltonian Monte Carlo on the exact gradients): warmup iterations
+        tune its step size and metric (not recorded), then n draws per chain (default 1000); each draw costs up to
+        2^max_depth gradient evaluations but moves far along curved or correlated posteriors, where Metropolis
+        crawls; no tempering (temperatures unused), so it does not hop between separate modes. Its result reports
+        divergences (transitions whose energy error blew up: the posterior has regions too curved for the step size;
+        raise target_accept, e.g. 0.95), the step sizes and mean tree depths.
+
+        proposal: 'laplace' (default) shapes the first proposals with the Laplace approximation at the first starting
+        point (the size and orientation of the posterior near the optimum, from the objective's Hessian), so the
+        chains move well from the start; it also lists poorly determined parameters, with a warning: along those the
+        posterior follows the parameters' bounds and sampling can take very long. 'adaptive': small proposals
+        learned from scratch.
+
+        Each iteration costs one objective evaluation per chain and temperature: n * chains * temperatures
+        simulations of the whole problem."""
+        starts = self._sample_starts(start, seed, threads)
+        lap = None
+        if proposal == 'laplace':
+            try:
+                lap = self.laplace(starts[0], level=level)
+            except (ValueError, RuntimeError) as e:
+                warnings.warn(f'sample: no Laplace approximation at the starting point ({e}); proposals are learned from scratch',
+                              stacklevel=2)
+        elif proposal != 'adaptive':
+            raise ValueError("proposal: 'laplace' or 'adaptive'")
+        if lap is not None and lap.poorly_determined:
+            warnings.warn(f'sample: {", ".join(lap.poorly_determined)} {"is" if len(lap.poorly_determined) == 1 else "are"} '
+                          'poorly determined by the data (flat directions of the objective at the optimum): their posterior '
+                          'follows the parameter bounds and the priors, and the chains may need very long to converge. Check '
+                          'the profiles; informative priors or fewer parameters help.', stacklevel=2)
+        b = -1 if burn_in == 'auto' else int(burn_in)
+        cov = None if lap is None else [float(v) for v in np.asarray(lap.cov).ravel()]
+        if method not in ('metropolis', 'nuts'):
+            raise ValueError("method: 'metropolis' or 'nuts'")
+        if n is None:
+            n = 1000 if method == 'nuts' else 10000
+        d, state = self._p.sample(int(n), int(chains), int(temperatures), float(max_temperature), True, b, int(thin),
+                                  int(seed), int(threads), starts, float(level), bool(hpd), callback, None, cov, method,
+                                  int(warmup), int(max_depth), float(target_accept))
+        opts = dict(chains=chains, temperatures=temperatures, max_temperature=max_temperature, burn_in=b, thin=thin,
+                    seed=seed, threads=threads, level=level, hpd=hpd, method=method, warmup=warmup, max_depth=max_depth,
+                    target_accept=target_accept)
+        r = SampleResult(d, self, state, opts)
+        r.laplace = lap
+        r.poorly_determined = [] if lap is None else list(lap.poorly_determined)
+        return r
+
+    def _sample_starts(self, start, seed, threads):
+        """Starting points for sample: the best distinct optima of a fit (made here when start is None)."""
+        if start is None:
+            start = self.fit(seed=seed, threads=threads)
+        if isinstance(start, FitResult):
+            ok = [k for k in range(len(start.value)) if np.isfinite(start.value[k])]
+            if not ok:
+                raise ValueError('sample: the fit found no point to start from')
+            best = start.value[ok[0]]
+            pts = []
+            for k in ok:  # optima within a few log-likelihood units of the best, each distinct
+                if start.value[k] > best + 10:
+                    break
+                x = np.asarray(start.x[k], dtype=float)
+                if all(np.max(np.abs(x - y)) > 1e-6 for y in pts):
+                    pts.append(x)
+            return [list(map(float, p)) for p in pts]
+        a = np.asarray(start, dtype=float)
+        if a.ndim == 1:
+            return [list(map(float, a))]
+        return [list(map(float, row)) for row in a]
 
 
 @dataclass(repr=False)
@@ -595,6 +718,328 @@ class BootstrapResult:
         return '\n'.join(lines)
 
 
+def _intervals_of(other):
+    """{id: (lower, upper)} as linear values from a ProfileResult, FisherResult or BootstrapResult."""
+    if other is None:
+        return {}
+    if hasattr(other, 'intervals_linear'):
+        return {k: v for k, v in other.intervals_linear.items() if v is not None}
+    return {i: (float(lo), float(hi)) for i, lo, hi in zip(other.ids, other.lower_linear, other.upper_linear)}
+
+
+class LaplaceResult:
+    """Laplace approximation (Problem.laplace, ModelFit.laplace): the posterior as a Gaussian with mean x (the
+    optimum, on the parameters' scales) and covariance cov, the inverse Hessian of the objective there; sd, corr;
+    intervals lower / upper = x -+ z sd at `level` on the parameters' scales (clipped to the bounds), *_linear as
+    linear values. poorly_determined: parameters on a flat direction of the objective (eigenvalues of the Hessian
+    below 1e-8 of the largest) or whose variance had to be capped at the square of the bound range: for them the
+    Gaussian means nothing (check their profiles). positive_definite: every direction curved upward (a proper
+    minimum). samples(n, seed): draws from the Gaussian, kept within the bounds."""
+
+    def __init__(self, ids, x, hessian, cov, sd, determined, poor_directions, positive_definite, scales, bounds, level):
+        self.ids, self.scales, self.level = list(ids), list(scales), float(level)
+        self.x, self.hessian, self.cov, self.sd = (np.asarray(v, dtype=float) for v in (x, hessian, cov, sd))
+        self.determined = list(determined)
+        self.poor_directions = int(poor_directions)
+        self.positive_definite = bool(positive_definite)
+        self._lb, self._ub = (np.asarray(b, dtype=float) for b in bounds)
+        self.poorly_determined = [i for i, ok in zip(self.ids, self.determined) if not ok]
+        z = NormalDist().inv_cdf((1 + self.level) / 2)
+        self.lower = np.maximum(self.x - z * self.sd, self._lb)
+        self.upper = np.minimum(self.x + z * self.sd, self._ub)
+
+    @property
+    def corr(self):
+        return self.cov / np.outer(self.sd, self.sd)
+
+    def _lin(self, v):
+        return np.array([float(_unscale(s, x)) for s, x in zip(self.scales, v)])
+
+    @property
+    def x_linear(self):
+        return self._lin(self.x)
+
+    @property
+    def lower_linear(self):
+        return self._lin(self.lower)
+
+    @property
+    def upper_linear(self):
+        return self._lin(self.upper)
+
+    @property
+    def intervals_linear(self):
+        return {i: (float(lo), float(hi)) for i, lo, hi in zip(self.ids, self.lower_linear, self.upper_linear)}
+
+    def samples(self, n=10000, seed=0):
+        """n draws from the Gaussian (parameters' scales), redrawn until within the bounds."""
+        rng = np.random.default_rng(seed)
+        out = np.empty((0, len(self.ids)))
+        while len(out) < n:
+            x = rng.multivariate_normal(self.x, self.cov, size=2 * (n - len(out)) + 16, method='eigh')
+            out = np.vstack([out, x[np.all((x >= self._lb) & (x <= self._ub), axis=1)]])
+        return out[:n]
+
+    def to_dataframe(self):
+        pd = _pandas()
+        return pd.DataFrame({'scale': self.scales, 'x': self.x, 'sd': self.sd, 'lower': self.lower, 'upper': self.upper,
+                             'x_linear': self.x_linear, 'lower_linear': self.lower_linear, 'upper_linear': self.upper_linear,
+                             'determined': self.determined}, index=pd.Index(self.ids, name='parameterId'))
+
+    def __repr__(self):
+        lines = [f'<fit.LaplaceResult: Gaussian at the optimum, {self.level:.0%} intervals>']
+        w = max(len(i) for i in self.ids)
+        for k, i in enumerate(self.ids):
+            note = '  (poorly determined: see the profile)' if i in self.poorly_determined else ''
+            lines.append(f'  {i:<{w}}  {self.x_linear[k]:.6g}  [{self.lower_linear[k]:.6g}, {self.upper_linear[k]:.6g}]{note}')
+        if not self.positive_definite:
+            lines.append('  the Hessian is not positive definite here: not a proper minimum in every direction')
+        return '\n'.join(lines)
+
+
+class SampleResult:
+    """Posterior samples (Problem.sample, ModelFit.sample).
+
+    samples: the draws of every chain after burn-in, pooled (draws x parameters, on the parameters' scales);
+    samples_linear: the same as linear values; chains: per chain (chains x draws x parameters). Per parameter (in ids
+    order): mean, median, sd, and the credible interval lower / upper at `level` (equal-tailed, or highest-density
+    when hpd), on the parameters' scales (the *_linear properties give linear values).
+
+    Diagnostics: rhat (rank-normalised split R-hat; near 1 when the chains agree), ess_bulk and ess_tail (effective
+    sample sizes of the centre and of the tails); flagged lists the parameters whose R-hat exceeds 1.01 or whose
+    effective sample sizes are below 100 per chain: their summaries should not be trusted yet (run longer with
+    continue_, or check identifiability with a profile). acceptance: per chain; burn_in: iterations dropped from the
+    start of each chain (burn_in_failed: Geweke's test found no point where the chains had settled, or a chain
+    reached the bulk of the posterior only in the last quarter of the run, and half of each chain was dropped); evaluations: objective evaluations of the whole run.
+    """
+
+    def __init__(self, d, problem, state, opts):
+        self._problem, self._state, self._opts = problem, state, dict(opts)
+        self.ids = list(d['ids'])
+        self.scales = list(problem.scales) if problem is not None else list(d.get('scales', ['lin'] * len(self.ids)))
+        self.draws = np.asarray(d['draws'], dtype=float)
+        self.logpost = np.asarray(d['logpost'], dtype=float)
+        self.burn_in = int(d['burn_in'])
+        self.burn_in_failed = bool(d['burn_in_failed'])
+        for k in ('mean', 'median', 'sd', 'lower', 'upper', 'rhat', 'ess_bulk', 'ess_tail'):
+            setattr(self, k, np.asarray(d[k], dtype=float))
+        self.flagged = list(d['flagged'])
+        self.acceptance = list(map(float, d['acceptance']))
+        self.swap_rate = [list(map(float, r)) for r in d['swap_rate']]
+        self.betas = [list(map(float, r)) for r in d['betas']]
+        self.iterations = int(d['iterations'])
+        self.evaluations = int(d['evaluations'])
+        self.level = float(d['level'])
+        self.hpd = bool(d['hpd'])
+        self.cancelled = bool(d['cancelled'])
+        self.laplace = None  # the LaplaceResult that shaped the first proposals (Problem.sample sets it)
+        self.method = d.get('sampler', 'metropolis')
+        self.divergences = list(d.get('divergences', []))
+        self.step_size = list(map(float, d.get('step_size', [])))
+        self.mean_tree_depth = list(map(float, d.get('mean_tree_depth', [])))
+        self.poorly_determined = list(d.get('poorly_determined', []))
+
+    @property
+    def chains(self):
+        """Draws after burn-in per chain: chains x draws x parameters, on the parameters' scales."""
+        return self.draws[:, self.burn_in:, :]
+
+    @property
+    def samples(self):
+        """Draws after burn-in of all chains, pooled: draws x parameters, on the parameters' scales."""
+        c = self.chains
+        return c.reshape(-1, c.shape[2])
+
+    @property
+    def samples_linear(self):
+        """samples as linear values."""
+        s = self.samples
+        return np.column_stack([_unscale(sc, s[:, k]) for k, sc in enumerate(self.scales)])
+
+    def _lin(self, v):
+        return np.array([float(_unscale(s, x)) for s, x in zip(self.scales, v)])
+
+    @property
+    def median_linear(self):
+        return self._lin(self.median)
+
+    @property
+    def lower_linear(self):
+        """Lower ends of the credible intervals as linear values (the scales are monotonic, so these are the
+        intervals of the linear values)."""
+        return self._lin(self.lower)
+
+    @property
+    def upper_linear(self):
+        return self._lin(self.upper)
+
+    @property
+    def mean_linear(self):
+        """Posterior means of the linear values (not the unscaled means of the scaled ones)."""
+        return self.samples_linear.mean(axis=0)
+
+    @property
+    def intervals_linear(self):
+        """{id: (lower, upper)}: the credible intervals as linear values."""
+        return {i: (float(lo), float(hi)) for i, lo, hi in zip(self.ids, self.lower_linear, self.upper_linear)}
+
+    def prediction_bands(self, outputs, times, condition, preequilibration=None, level=None, draws=1000, noise=False,
+                         seed=0):
+        """Credible bands of model outputs from the posterior: each output (an observable id, or a formula over model
+        symbols) at each time (inf: the steady state) in a condition of the sampled problem, simulated at `draws`
+        draws evenly spaced over the samples (default 1000; all of them when there are fewer), with the median and
+        the equal-tailed interval at `level` (default the sample's) of the simulated values. noise=True adds the
+        measurement noise to each draw's outputs (observables only): the posterior predictive band, where new
+        measurements are expected; about `level` of the data should lie inside it when the model fits. Only for a run
+        made in this session (a result read from a file has no problem). Returns PredictionBands
+        (Problem.prediction_bands with method 'posterior')."""
+        if self._problem is None:
+            raise ValueError('prediction_bands: this result was loaded from a file; give its samples to '
+                             "Problem.prediction_bands(..., method='posterior', ensemble=result.samples)")
+        return self._problem.prediction_bands(self.median, outputs, times, condition, preequilibration,
+                                              method='posterior', level=self.level if level is None else level,
+                                              ensemble=self, noise=noise, draws=draws, seed=seed)
+
+    def continue_(self, n, callback=None):
+        """n more iterations of every chain, from where this run stopped (same seed stream): a new SampleResult over
+        all iterations so far."""
+        if self._problem is None or self._state is None:
+            raise ValueError('continue_: this result was loaded from a file; only a run made in this session continues')
+        o = self._opts
+        d, state = self._problem._p.sample(int(n), int(o['chains']), int(o['temperatures']), float(o['max_temperature']), True,
+                                           int(o['burn_in']), int(o['thin']), int(o['seed']), int(o['threads']), [],
+                                           float(o['level']), bool(o['hpd']), callback, self._state, None,
+                                           o.get('method', 'metropolis'), int(o.get('warmup', 1000)), int(o.get('max_depth', 10)),
+                                           float(o.get('target_accept', 0.8)))
+        return SampleResult(d, self._problem, state, o)
+
+    def to_dataframe(self):
+        """One row per parameter: summary on the parameters' scales and linear, and the diagnostics."""
+        pd = _pandas()
+        return pd.DataFrame({'scale': self.scales, 'mean': self.mean, 'median': self.median, 'sd': self.sd,
+                             'lower': self.lower, 'upper': self.upper, 'median_linear': self.median_linear,
+                             'lower_linear': self.lower_linear, 'upper_linear': self.upper_linear, 'rhat': self.rhat,
+                             'ess_bulk': self.ess_bulk, 'ess_tail': self.ess_tail,
+                             'flagged': [i in self.flagged for i in self.ids]},
+                            index=pd.Index(self.ids, name='parameterId'))
+
+    def to_json(self, path=None):
+        """The result as JSON text (and written to path when given); SampleResult.from_json reads it back (without
+        the state that continues a run)."""
+        import json
+        d = {k: (v.tolist() if isinstance(v, np.ndarray) else v) for k, v in self.__dict__.items()
+             if not k.startswith('_') and k != 'laplace'}
+        text = json.dumps(d)
+        if path is not None:
+            with open(path, 'w', encoding='utf-8') as f:
+                f.write(text)
+        return text
+
+    @classmethod
+    def from_json(cls, text_or_path):
+        import json
+        text = text_or_path
+        if not text_or_path.lstrip().startswith('{'):
+            with open(text_or_path, encoding='utf-8') as f:
+                text = f.read()
+        d = json.loads(text)
+        return cls(d, None, None, {})
+
+    def _which(self, ids):
+        ids = list(self.ids) if ids is None else ([ids] if isinstance(ids, str) else list(ids))
+        return ids, [self.ids.index(i) for i in ids]
+
+    def plot_trace(self, ids=None, axes=None):
+        """The chains' draws against iteration, one panel per parameter, burn-in shaded. Needs matplotlib."""
+        import matplotlib.pyplot as plt
+        ids, ks = self._which(ids)
+        if axes is None:
+            _, axes = plt.subplots(len(ks), 1, figsize=(7, 1.8 * len(ks) + 0.6), sharex=True, squeeze=False)
+            axes = axes.ravel()
+        for ax, i, k in zip(axes, ids, ks):
+            for c in range(self.draws.shape[0]):
+                ax.plot(self.draws[c, :, k], lw=0.5, alpha=0.8)
+            if self.burn_in:
+                ax.axvspan(0, self.burn_in, color='0.9', zorder=0)
+            ax.set_ylabel(f'{i} ({self.scales[k]})')
+        axes[-1].set_xlabel('iteration (recorded)')
+        return axes
+
+    def plot_marginals(self, ids=None, axes=None, bins=40, compare=None):
+        """Histogram of each parameter's posterior (on its scale) with the median and the credible interval;
+        compare: a ProfileResult, FisherResult or BootstrapResult whose intervals are drawn alongside. Needs
+        matplotlib."""
+        import matplotlib.pyplot as plt
+        ids, ks = self._which(ids)
+        other = _intervals_of(compare)
+        if axes is None:
+            cols = min(3, len(ks))
+            rows = (len(ks) + cols - 1) // cols
+            _, axes = plt.subplots(rows, cols, figsize=(4 * cols, 3 * rows), squeeze=False)
+            axes = axes.ravel()
+        s = self.samples
+        for ax, i, k in zip(axes, ids, ks):
+            ax.hist(s[:, k], bins=bins, color='C0', alpha=0.7, density=True)
+            ax.axvline(self.median[k], color='k', lw=1.5)
+            for v in (self.lower[k], self.upper[k]):
+                ax.axvline(v, color='C0', ls='--', lw=1)
+            if i in other:
+                lo, hi = (float(_scale(self.scales[k], v)) for v in other[i])
+                for v in (lo, hi):
+                    ax.axvline(v, color='C3', ls=':', lw=1.5)
+            ax.set_xlabel(f'{i} ({self.scales[k]})')
+        return axes
+
+    def plot_corner(self, ids=None, bins=30):
+        """Pairwise scatter of the draws below the diagonal and each marginal on it (on the parameters' scales):
+        shows correlations and curved or several-moded regions. Needs matplotlib."""
+        import matplotlib.pyplot as plt
+        ids, ks = self._which(ids)
+        m = len(ks)
+        fig, axes = plt.subplots(m, m, figsize=(2.2 * m + 0.5, 2.2 * m + 0.5), squeeze=False)
+        s = self.samples
+        step = max(1, len(s) // 4000)
+        for a, ka in enumerate(ks):
+            for b, kb in enumerate(ks):
+                ax = axes[a, b]
+                if b > a:
+                    ax.set_visible(False)
+                elif a == b:
+                    ax.hist(s[:, ka], bins=bins, color='C0', alpha=0.7)
+                else:
+                    ax.plot(s[::step, kb], s[::step, ka], '.', ms=1.5, alpha=0.3, color='C0')
+                if a == m - 1:
+                    ax.set_xlabel(ids[b])
+                if b == 0 and a > 0:
+                    ax.set_ylabel(ids[a])
+        fig.tight_layout()
+        return axes
+
+    def __repr__(self):
+        kind = 'highest-density' if self.hpd else 'equal-tailed'
+        nch, nd = self.chains.shape[0], self.chains.shape[1]
+        lines = [f'<fit.SampleResult: {nch} chains x {nd} draws after burn-in {self.burn_in}, {self.level:.0%} {kind} '
+                 f'credible intervals, {self.evaluations} evaluations>']
+        w = max(len(i) for i in self.ids)
+        for k, i in enumerate(self.ids):
+            flag = '  (not converged: run longer)' if i in self.flagged else ''
+            lines.append(f'  {i:<{w}}  median {self.median_linear[k]:.6g}  [{self.lower_linear[k]:.6g}, {self.upper_linear[k]:.6g}]'
+                         f'  R-hat {self.rhat[k]:.3f}  ESS {self.ess_bulk[k]:.0f}{flag}')
+        lines.append(f'  sampler {self.method}; acceptance {", ".join(f"{a:.2f}" for a in self.acceptance)}')
+        if self.method == 'nuts':
+            lines.append(f'  divergences {sum(self.divergences)}; mean tree depth '
+                         f'{", ".join(f"{v:.1f}" for v in self.mean_tree_depth)}')
+            if sum(self.divergences):
+                lines.append('  divergent transitions: regions too curved for the step size (raise target_accept, e.g. 0.95)')
+        if self.poorly_determined:
+            lines.append(f'  poorly determined by the data: {", ".join(self.poorly_determined)} (their posterior follows the bounds)')
+        if self.burn_in_failed:
+            lines.append('  burn-in: the chains had not settled by the end (half of each chain dropped): run longer')
+        if self.cancelled:
+            lines.append('  stopped early by the callback')
+        return '\n'.join(lines)
+
+
 @dataclass(repr=False)
 class ProfileResult:
     """Profile likelihood: per parameter (profiles[id]) its points (value on the parameter's scale, nllh, and
@@ -751,9 +1196,11 @@ def fit_model(model, data, params, sigma=None, n_starts=10, seed=0, level=0.95, 
       estimate one common error from the scatter of the data around the fit, as lmfit and scipy's
       curve_fit do: sqrt(SSR / (n - k)) for n data points and k parameters. The confidence intervals use
       it, and so does the returned problem (result.problem): its objective, fisher, profile and bootstrap
-      all use the estimated error. Like lmfit and curve_fit, intervals then treat the estimated error as
-      known; with few data points they are somewhat too narrow, since the error was estimated from the
-      same data. With no more data points than parameters (n <= k) there is no estimate: sigma is NaN, and
+      all use the estimated error. Since the error is estimated from the same data, the Fisher intervals and
+      the linear prediction bands use Student's t multiplier with n - k degrees of freedom (result.dof)
+      rather than the normal one (unlike lmfit and curve_fit, whose intervals treat the estimated error as
+      known and come out somewhat too narrow with few data points); with sigma given they use the normal
+      multiplier. With no more data points than parameters (n <= k) there is no estimate: sigma is NaN, and
       so is everything scaled by it (intervals, fisher's sd, bounds and covariance, stderr, standardized
       residuals, prediction bands).
     - `n_starts`, `seed`: starting points of the multistart fit and the random seed choosing them; with a global method,
@@ -823,7 +1270,7 @@ def fit_model(model, data, params, sigma=None, n_starts=10, seed=0, level=0.95, 
         sig_id += '_'
     span = max((float(np.nanmax(np.abs(v))) for v in cols.values() if np.any(~np.isnan(v))), default=1.0) or 1.0
 
-    def build(s_est):
+    def build(s_est, joint=joint):
         """The problem, with the given errors; when the error is estimated, s_est for every column, or (joint) one
         estimated noise parameter."""
         q = Problem(sbml)
@@ -851,10 +1298,11 @@ def fit_model(model, data, params, sigma=None, n_starts=10, seed=0, level=0.95, 
 
     ids = [r[0] for r in rows]
 
-    def intervals_of(q, theta):
-        """Fisher intervals when q is a least-squares problem, else profile intervals of the model parameters."""
+    def intervals_of(q, theta, dof=None):
+        """Fisher intervals when q is a least-squares problem (with Student's t for dof degrees of freedom when the
+        error was estimated from the data), else profile intervals of the model parameters."""
         if q.least_squares:
-            f = q.fisher(theta, level)
+            f = q.fisher(theta, level, dof)
             return f, None, {i: (float(lo), float(hi)) for i, lo, hi in zip(f.ids, f.lower_linear, f.upper_linear)}, \
                 dict(zip(f.ids, f.identifiable))
         pr = q.profile(theta, level=level, params=ids, threads=threads)
@@ -874,7 +1322,7 @@ def fit_model(model, data, params, sigma=None, n_starts=10, seed=0, level=0.95, 
         return ModelFit(values=values, intervals=intervals, identifiable=ident, sigma=sig, sigma_estimated=True,
                              n_data=result.n_data, level=level, problem=p, result=result, fisher=fi, sbml=sbml, x_values=times, x=x,
                              data=cols, k=result.k, aic=result.aic, aicc=result.aicc, bic=result.bic, profile=prof,
-                             sigma_joint=True)
+                             sigma_joint=True, _sampler=lambda: (p, result))
 
     # With the error estimated (and no priors), fit with sigma = 1 (the same estimates for any common sigma), then
     # estimate it from the residuals.
@@ -907,7 +1355,8 @@ def fit_model(model, data, params, sigma=None, n_starts=10, seed=0, level=0.95, 
         sig, ssr_out = sigma, None
         k_ic, log_l = k, result.log_likelihood
     aic, aicc, bic = _information(log_l, k_ic, n)
-    fi, prof, intervals, ident = intervals_of(p, best)
+    dof = float(n - k) if estimate and n > k else None
+    fi, prof, intervals, ident = intervals_of(p, best, dof)
     if estimate and not np.isfinite(sig):
         # no error estimate (n <= k): intervals computed at sigma = 1 would have an arbitrary scale, and so would the
         # Fisher sd, bounds and covariance (hence stderr and the linear bands); x, corr and identifiable do not
@@ -915,14 +1364,43 @@ def fit_model(model, data, params, sigma=None, n_starts=10, seed=0, level=0.95, 
         intervals = {i: (np.nan, np.nan) for i in intervals}
         fi = replace(fi, **{a: np.full_like(getattr(fi, a), np.nan) for a in ('sd', 'lower', 'upper', 'cov')})
     values = p.to_linear(best)
+
+    def sampler():
+        """The problem to sample and where to start: with the error estimated from the residuals, the problem with
+        the error as one more parameter (log10 scale), sampled with the others, from the fit and that estimate."""
+        if not estimate:
+            return p, result
+        if not (np.isfinite(sig) and sig > 0):
+            raise ValueError('sample: the measurement error could not be estimated (no more data points than parameters)')
+        q = build(None, True)
+        lo, hi = q.bounds
+        return q, [np.clip(q.to_scale([values[i] for i in ids] + [sig]), lo, hi)]
+
     return ModelFit(values=values, intervals=intervals, identifiable=ident,
                          sigma=sig, sigma_estimated=estimate, n_data=n, level=level, problem=p, result=result, fisher=fi,
-                         sbml=sbml, x_values=times, x=x, data=cols, k=k_ic, aic=aic, aicc=aicc, bic=bic, profile=prof)
+                         sbml=sbml, x_values=times, x=x, data=cols, k=k_ic, aic=aic, aicc=aicc, bic=bic, profile=prof,
+                         dof=dof, _sampler=sampler)
 
 
-def _bands(problem, pred, theta, xs, outputs, method, level, cov, ensemble, xlabel):
-    """PredictionBands from a core prediction whose points are every output at every x (x-major)."""
+def _thin(samples, draws):
+    """At most `draws` rows of samples, evenly spaced over them (pooled chains: every chain is represented)."""
+    samples = np.asarray(samples, dtype=float)
+    draws = int(draws)
+    if draws < 1:
+        raise ValueError('draws: at least 1')
+    if len(samples) <= draws:
+        return samples
+    return samples[np.unique(np.linspace(0, len(samples) - 1, draws).round().astype(int))]
+
+
+def _bands(problem, pred, theta, xs, outputs, method, level, cov, ensemble, xlabel, dof=None, noise=False, draws=1000,
+           seed=0):
+    """PredictionBands from a core prediction whose points are every output at every x (x-major); dof: Student's t
+    multiplier for a linear band when the error was estimated (None: normal); noise: add the measurement noise to an
+    ensemble band (from seed); draws: the draws of a SampleResult used."""
     nx, no = len(xs), len(outputs)
+    if noise and method == 'linear':
+        raise ValueError("noise: only for the ensemble methods ('bootstrap', 'ensemble', 'posterior')")
     if method == 'linear':
         if cov is None:
             if not problem.least_squares:
@@ -930,30 +1408,45 @@ def _bands(problem, pred, theta, xs, outputs, method, level, cov, ensemble, xlab
                                  "with a bootstrap)")
             cov = problem.fisher(theta, level).cov
         cov = np.ascontiguousarray(cov, dtype=float)
-        b = np.asarray(pred.linear(theta, cov.ravel(), float(level))).reshape(nx, no, 4)
+        b = np.asarray(pred.linear(theta, cov.ravel(), float(level), None if dof is None else float(dof))).reshape(nx, no, 4)
         return PredictionBands(x=np.asarray(xs), outputs=outputs, value=b[:, :, 0], lower=b[:, :, 2], upper=b[:, :, 3],
                                sd=b[:, :, 1], method='linear', level=level, xlabel=xlabel)
-    if method in ('ensemble', 'bootstrap'):
+    if method in ('ensemble', 'bootstrap', 'posterior'):
         if ensemble is None:
-            raise ValueError("method='ensemble' needs ensemble= (a BootstrapResult or an array of parameter vectors)")
+            raise ValueError(f"method={method!r} needs ensemble= (a BootstrapResult, a SampleResult or an array of "
+                             "parameter vectors)")
+        kind = 'posterior' if method == 'posterior' or isinstance(ensemble, SampleResult) else 'ensemble'
         if isinstance(ensemble, BootstrapResult):
+            if method == 'posterior':
+                raise ValueError("method='posterior' needs posterior draws (a SampleResult), not a bootstrap")
             members = np.asarray(ensemble.x)[np.asarray(ensemble.converged, dtype=bool)]
+        elif isinstance(ensemble, SampleResult):
+            members = _thin(ensemble.samples, draws)
         else:
             members = np.atleast_2d(np.asarray(ensemble, dtype=float))
-        b, failed = pred.ensemble(np.ascontiguousarray(members).ravel(), float(level))
+        n = len(problem.scales)
+        if members.shape[1] != n:
+            hint = (' (a sample of another problem: fit_model samples the measurement error with the parameters; use '
+                    'SampleResult.prediction_bands or ModelFit.prediction_bands)' if isinstance(ensemble, SampleResult) else '')
+            raise ValueError(f'ensemble: {members.shape[1]} parameter values per member, this problem has {n}{hint}')
+        flat = np.ascontiguousarray(members).ravel()
+        b, failed = pred.ensemble(flat, float(level), int(seed)) if noise else pred.ensemble(flat, float(level))
         b = np.asarray(b).reshape(nx, no, 3)
         return PredictionBands(x=np.asarray(xs), outputs=outputs, value=b[:, :, 0], lower=b[:, :, 1], upper=b[:, :, 2],
-                               method='ensemble', level=level, n_failed=int(failed), n_members=len(members), xlabel=xlabel)
-    raise ValueError(f"method: {method!r} (use 'linear' or 'ensemble')")
+                               method=kind, level=level, n_failed=int(failed), n_members=len(members), xlabel=xlabel,
+                               noise=bool(noise))
+    raise ValueError(f"method: {method!r} (use 'linear', 'ensemble' or 'posterior')")
 
 
 @dataclass(repr=False)
 class PredictionBands:
-    """Confidence bands of model outputs: x (the times, or the values of the independent variable), outputs (their
-    names), and value, lower, upper as arrays [len(x), outputs]. value is the output at the fit (method 'linear') or
-    the ensemble's median (method 'ensemble'); sd the linearized standard deviation (None for an ensemble);
-    n_members and n_failed the ensemble's size and the members that failed to simulate. Bands of the model output,
-    not intervals for new measurements."""
+    """Bands of model outputs: x (the times, or the values of the independent variable), outputs (their names), and
+    value, lower, upper as arrays [len(x), outputs]. method: 'linear', 'ensemble' (bootstrap replicates or another
+    ensemble) or 'posterior' (posterior draws: credible bands). value is the output at the fit (method 'linear') or
+    the ensemble's median; sd the linearized standard deviation (None for an ensemble); n_members and n_failed the
+    ensemble's size and the members that failed to simulate. noise False: bands of the model output, not intervals
+    for new measurements; True: the measurement noise is included, so the band is where new measurements are
+    expected (with posterior draws, the posterior predictive band)."""
     x: np.ndarray
     outputs: list
     value: np.ndarray
@@ -965,6 +1458,7 @@ class PredictionBands:
     n_members: int = 0
     n_failed: int = 0
     xlabel: str = 'time'
+    noise: bool = False
 
     def __getitem__(self, output):
         """(value, lower, upper) of one output."""
@@ -985,7 +1479,13 @@ class PredictionBands:
         return ax
 
     def __repr__(self):
-        how = 'linearized' if self.method == 'linear' else f'ensemble of {self.n_members} ({self.n_failed} failed)'
+        if self.method == 'linear':
+            how = 'linearized'
+        else:
+            what = 'posterior draws' if self.method == 'posterior' else 'ensemble'
+            how = f'{what}: {self.n_members} ({self.n_failed} failed)'
+        if self.noise:
+            how += ', measurement noise included'
         return (f'<PredictionBands: {len(self.outputs)} output(s) at {len(self.x)} points, {self.level:.0%}, {how}>')
 
 
@@ -1037,7 +1537,9 @@ class ModelFit:
     open); identifiable: {id: bool}; sigma: the measurement error used (estimated when sigma_estimated); problem,
     result: the full Problem and FitResult behind it; fisher or profile: the FisherResult (least-squares fits) or
     ProfileResult (fits with the error estimated alongside priors, or with non-normal priors) the intervals come
-    from, the other None.
+    from, the other None; dof: when the error was estimated from the data after the fit, its degrees of freedom
+    n - k, behind the Student's t multiplier of the Fisher intervals and linear bands (None when sigma was given:
+    the normal multiplier). To compute such intervals again from result.problem, pass dof=r.dof to fisher.
     """
     values: dict
     intervals: dict
@@ -1060,6 +1562,28 @@ class ModelFit:
     sigma_joint: bool = False
     x: str = 'time'
     bootstrap_result: object = None  # the bootstrap behind prediction_bands(method='bootstrap'), once made
+    sample_result: object = None  # the posterior sample behind prediction_bands(method='posterior'), once made
+    dof: object = None  # degrees of freedom of an error estimated from the data (n - k), behind the t multiplier
+    _sampler: object = None  # () -> (problem to sample, start): see sample
+
+    def laplace(self, level=None):
+        """Laplace approximation of this fit's posterior (Problem.laplace) at the fit, with the measurement error as a
+        parameter when it was estimated (as for sample)."""
+        q, start = self._sampler() if self._sampler is not None else (self.problem, self.result)
+        return q.laplace(start if isinstance(start, FitResult) else start[0], level=self.level if level is None else level)
+
+    def sample(self, n=None, chains=4, seed=0, threads=0, level=None, hpd=False, temperatures=6, burn_in='auto',
+               callback=None, method='metropolis', warmup=1000):
+        """Posterior samples of this fit's parameters (Problem.sample), the chains started at the fit. The
+        measurement error is sampled with the others when it was estimated (as the parameter 'sigma', on a log10
+        scale); a given error stays fixed. level defaults to the fit's. method: 'metropolis' (default) or 'nuts', with
+        warmup (Problem.sample). Returns a SampleResult: print it for the
+        credible intervals, or compare them with the fit's own: r.sample().plot_marginals(compare=r.fisher or
+        r.profile)."""
+        q, start = self._sampler() if self._sampler is not None else (self.problem, self.result)
+        return q.sample(n=n, chains=chains, start=start, temperatures=temperatures, burn_in=burn_in, seed=seed,
+                        threads=threads, level=self.level if level is None else level, hpd=hpd, callback=callback,
+                        method=method, warmup=warmup)
 
     @property
     def times(self):
@@ -1120,15 +1644,15 @@ class ModelFit:
             rows.append([v] + [rr.getValue(c) for c in sels])
         return NamedArray(np.array(rows), colnames=[self.x] + sels)
 
-    def plot(self, ax=None, bands=None):
-        """Data (points) and the fitted model (lines), one colour per measured quantity. bands: None, 'linear' or
-        'bootstrap' (prediction_bands with that method and its defaults), or a PredictionBands to draw: the band is
-        shaded around each curve. Needs matplotlib."""
+    def plot(self, ax=None, bands=None, noise=False):
+        """Data (points) and the fitted model (lines), one colour per measured quantity. bands: None, 'linear',
+        'bootstrap' or 'posterior' (prediction_bands with that method and its defaults, with noise), or a
+        PredictionBands to draw: the band is shaded around each curve. Needs matplotlib."""
         import matplotlib.pyplot as plt
         if ax is None:
             _, ax = plt.subplots(figsize=(6, 4))
         if isinstance(bands, str):
-            bands = self.prediction_bands(method=bands)
+            bands = self.prediction_bands(method=bands, noise=noise)
         sim = np.asarray(self.simulate())
         for q, (name, vals) in enumerate(self.data.items()):
             c = f'C{q % 10}'
@@ -1142,36 +1666,41 @@ class ModelFit:
         return ax
 
     def prediction_bands(self, method='linear', level=None, points=201, end=None, n_bootstrap=1000, seed=0,
-                         threads=0):
-        """Confidence bands of the fitted curves (every measured quantity) at `points` values of x from 0 (time) or
-        the smallest x in the data to `end` (default: the largest). method 'linear' (default): from the Fisher
+                         threads=0, noise=False, sample=None, draws=1000):
+        """Bands of the fitted curves (every measured quantity) at `points` values of x from 0 (time) or the smallest
+        x in the data to `end` (default: the largest). method 'linear' (default): a confidence band from the Fisher
         covariance of the fit, fast; 'bootstrap': from a parametric bootstrap of n_bootstrap replicates (kept in
         result.bootstrap_result and reused), the percentile band of the replicates' curves; slower, valid for
-        nonlinear models. level: default the fit's. threads: the cores the bootstrap may use (0, the default:
-        all). Computed by the library. Returns PredictionBands."""
+        nonlinear models; 'posterior': a credible band from posterior draws, the curves at `draws` draws (default
+        1000) of `sample` (a SampleResult of this fit; None: result.sample_result, or else this fit's sample() with
+        its defaults and this seed and threads, kept in result.sample_result). level: default the fit's. threads:
+        the cores the bootstrap or the sampler may use (0, the default: all).
+
+        noise=True (bootstrap and posterior): the measurement noise is added to each curve, so the band is where new
+        measurements are expected, not only the model curve; with posterior draws, the posterior predictive band
+        (with the error estimated, each draw's own error). About `level` of the data points should lie inside it
+        when the model fits: plot(bands='posterior', noise=True) shows that check. Computed by the library. Returns
+        PredictionBands."""
         level = self.level if level is None else level
         best = self.result.best
-        names = list(self.data)
-        if self.x == 'time':
-            hi = float(np.max(self.x_values)) if end is None else float(end)
-            xs = np.linspace(0.0, hi, points)
-            pred = self.problem._p.prediction([('data', '', n, float(t)) for t in xs for n in names])
+        if method == 'posterior':
+            s = sample if sample is not None else self.sample_result
+            if s is None:
+                s = self.sample(seed=seed, threads=threads)
+            if sample is None:
+                self.sample_result = s
+            # the problem that was sampled: with an estimated error, it has the error as a parameter too
+            problem = s._problem if s._problem is not None else (self._sampler()[0] if self._sampler is not None
+                                                                  else self.problem)
         else:
-            hi = float(np.max(self.x_values)) if end is None else float(end)
-            xs = np.linspace(float(np.min(self.x_values)), hi, points)
-            from .roadrunner import RoadRunner
-            rr = RoadRunner(self.sbml)
-            stateful = bool(rr.model.getFloatingSpeciesIds()) or bool(rr.getRateRuleIds())
-            t_read = float('inf') if stateful else 0.0
-            sym = _symbol(self.x)
-            conds = [(f'__band{i}', [(sym, float(v))]) for i, v in enumerate(xs)]
-            pred = self.problem._p.prediction([(f'__band{i}', '', n, t_read) for i in range(len(xs)) for n in names],
-                                              conds)
+            problem = self.problem
+        pred, xs, names = self._prediction(problem, points, end)
         if method == 'linear':
             if self.fisher is None:
                 raise ValueError("this fit's intervals are profile intervals (no Fisher covariance): use "
-                                 "method='bootstrap'")
-            return _bands(self.problem, pred, best, xs, names, 'linear', level, self.fisher.cov, None, self.x)
+                                 "method='bootstrap' or 'posterior'")
+            return _bands(problem, pred, best, xs, names, 'linear', level, self.fisher.cov, None, self.x, self.dof,
+                          noise=noise)
         if method == 'bootstrap':
             b = self.bootstrap_result
             # reused for the same n_bootstrap and seed (a result set by hand carries no seed: reused by size)
@@ -1179,12 +1708,33 @@ class ModelFit:
                 b = self.problem.bootstrap(best, n=n_bootstrap, seed=seed, level=level, threads=threads)
                 b._seed = seed
                 self.bootstrap_result = b
-            bands = _bands(self.problem, pred, best, xs, names, 'ensemble', level, None, b, self.x)
+            bands = _bands(problem, pred, best, xs, names, 'ensemble', level, None, b, self.x, noise=noise, seed=seed)
             if self.sigma_estimated and not np.isfinite(self.sigma):
                 # no error estimate (n <= k): the replicates' noise was sigma = 1, an arbitrary scale
                 bands.value, bands.lower, bands.upper = (np.full_like(bands.value, np.nan) for _ in range(3))
             return bands
-        raise ValueError(f"method: {method!r} (use 'linear' or 'bootstrap')")
+        if method == 'posterior':
+            return _bands(problem, pred, None, xs, names, 'posterior', level, None, s, self.x, noise=noise,
+                          draws=draws, seed=seed)
+        raise ValueError(f"method: {method!r} (use 'linear', 'bootstrap' or 'posterior')")
+
+    def _prediction(self, problem, points, end):
+        """(core prediction of every measured quantity at `points` values of x, the x values, the quantities) from
+        `problem` (this fit's problem, or the one that was sampled)."""
+        names = list(self.data)
+        hi = float(np.max(self.x_values)) if end is None else float(end)
+        if self.x == 'time':
+            xs = np.linspace(0.0, hi, points)
+            return problem._p.prediction([('data', '', n, float(t)) for t in xs for n in names]), xs, names
+        xs = np.linspace(float(np.min(self.x_values)), hi, points)
+        from .roadrunner import RoadRunner
+        rr = RoadRunner(self.sbml)
+        stateful = bool(rr.model.getFloatingSpeciesIds()) or bool(rr.getRateRuleIds())
+        t_read = float('inf') if stateful else 0.0
+        sym = _symbol(self.x)
+        conds = [(f'__band{i}', [(sym, float(v))]) for i, v in enumerate(xs)]
+        pred = problem._p.prediction([(f'__band{i}', '', n, t_read) for i in range(len(xs)) for n in names], conds)
+        return pred, xs, names
 
     def residuals(self, standardized=False):
         """{measured quantity: residuals}, data minus fit, laid out as `data` (NaN where a value is missing), so
@@ -1261,6 +1811,13 @@ class ModelFitter:
     other column a measured quantity named in its header. Optional steps: set_error (the measurement error,
     else estimated), add_prior, and set_variable (measurements against a model symbol instead of time). Each
     step checks its input at once, so a mistake is reported where it is made.
+
+    After the fit, the posterior (Bayesian sampling, chains started at the fit):
+
+        s = f.sample()                              # credible intervals and diagnostics
+        print(s)
+        f.plot_posterior()                          # histograms, with the fit's intervals for comparison
+        f.plot_posterior_bands(noise=True)          # the data inside the posterior predictive band?
     """
 
     def __init__(self):
@@ -1272,6 +1829,8 @@ class ModelFitter:
         self._sigma = None      # None, a number, or {quantity: number}
         self._priors = {}
         self._x = 'time'
+        self._fitted = None     # (inputs snapshot, ModelFit) of the last fit
+        self._posterior = None  # the last sample
 
     # -------- the pieces
 
@@ -1440,9 +1999,62 @@ class ModelFitter:
                     table[c].append(yv if c == q else np.nan)
         data = {xname: np.array(xs)}
         data.update({c: np.array(v) for c, v in table.items()})
-        return fit_model(self._sbml, data, dict(self._params), sigma=self._sigma, n_starts=n_starts, seed=seed,
-                         level=level, global_method=global_method, priors=dict(self._priors) or None, x=self._x,
-                         method=method, threads=threads)
+        result = fit_model(self._sbml, data, dict(self._params), sigma=self._sigma, n_starts=n_starts, seed=seed,
+                           level=level, global_method=global_method, priors=dict(self._priors) or None, x=self._x,
+                           method=method, threads=threads)
+        self._fitted = (self._snapshot(), result)
+        self._posterior = None
+        return result
+
+    def _snapshot(self):
+        """The inputs as they stand, to tell whether the last fit is still theirs."""
+        sigma = dict(self._sigma) if isinstance(self._sigma, dict) else self._sigma
+        return (self._sbml, dict(self._params), [(q, x.tobytes(), y.tobytes()) for q, x, y in self._meas], sigma,
+                dict(self._priors), self._x)
+
+    # -------- the posterior
+
+    def sample(self, n=None, method='metropolis', chains=4, seed=0, threads=0, callback=None):
+        """Samples of the posterior of the fitted parameters, the chains started at the last fit (call fit first):
+        the same as ModelFit.sample. Credible intervals, correlations and diagnostics; print the result, or draw
+        it with plot_posterior. The measurement error is sampled too when it was estimated. method: 'metropolis'
+        (default; n defaults to 10 000 iterations per chain) or 'nuts' (n defaults to 1000 draws). Returns a
+        SampleResult."""
+        fitted = getattr(self, '_fitted', None)
+        if fitted is None:
+            raise ValueError('sample: fit first (fit): the chains start at the best fit')
+        if fitted[0] != self._snapshot():
+            raise ValueError('sample: the model, parameters, measurements, error or priors changed since the last fit: '
+                             'fit again first (fit)')
+        self._posterior = fitted[1].sample(n=n, chains=chains, seed=seed, threads=threads, callback=callback,
+                                           method=method)
+        return self._posterior
+
+    def plot_posterior(self, ids=None, corner=False):
+        """Draw the last sample (call sample first): a histogram of each parameter's posterior with its median and
+        credible interval, and the fit's own interval for comparison (profile or Fisher, dotted red). corner=True:
+        each pair of parameters as well, which shows their correlations. Needs matplotlib; returns the axes."""
+        s = getattr(self, '_posterior', None)
+        if s is None:
+            raise ValueError('plot_posterior: sample first (sample)')
+        if corner:
+            return s.plot_corner(ids)
+        r = self._fitted[1]
+        return s.plot_marginals(ids, compare=r.profile if r.profile is not None else r.fisher)
+
+    def plot_posterior_bands(self, noise=False, draws=1000, seed=0, ax=None):
+        """Draw the data and the fitted curves with the band the last sample gives them (call sample first): the
+        curves simulated at `draws` posterior draws, shaded between the equal-tailed limits at the fit's level.
+        noise=False: the credible band of the model curve, how sure the curve is. noise=True: the measurement noise
+        added, the posterior predictive band, where new measurements are expected; about that fraction of the data
+        points should lie inside it when the model fits, and points well outside it show where it does not. Needs
+        matplotlib; returns the axes."""
+        s = getattr(self, '_posterior', None)
+        if s is None:
+            raise ValueError('plot_posterior_bands: sample first (sample)')
+        r = self._fitted[1]
+        bands = r.prediction_bands('posterior', sample=s, noise=noise, draws=draws, seed=seed)
+        return r.plot(ax=ax, bands=bands)
 
     def __repr__(self):
         n = sum(len(x) for _, x, _ in self._meas)

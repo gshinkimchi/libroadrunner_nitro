@@ -12,11 +12,17 @@
 //!   covariance of the fit); band y_i +/- z sd_i. Fast; exact for a model linear in its parameters.
 //! - ensemble: y_i simulated at every parameter vector of an ensemble (bootstrap replicates, for example); the band
 //!   is the percentile interval of those values, with their median. Valid for nonlinear models when the ensemble
-//!   represents the parameters' uncertainty.
-//! Both are confidence bands of the model output, not prediction intervals for new measurements (no noise added).
+//!   represents the parameters' uncertainty. With posterior draws as the ensemble (fit::sample), the band is a
+//!   credible band of the model output.
+//! Both are bands of the model output, not intervals for new measurements. `ensemble_noise` adds the measurement
+//! noise: each member's output gets one draw of its observable's noise (normal or Laplace, on the observable's
+//! transformed scale, with the sigma the noise model gives at that member), so the band covers new measurements. With
+//! posterior draws this is the posterior predictive band, the check of a fit against its own data: about `level` of
+//! the measurements should fall inside it.
 use rayon::prelude::*;
 
-use super::optimize::normal_quantile;
+use super::global::{normal, stream};
+use super::optimize::interval_multiplier;
 use super::problem::{Measurement, ObservableDef, Problem, ProblemDef, Scale, Noise, Value};
 
 /// One requested point: an output (an observable id of the problem, or a formula over model symbols) in a condition
@@ -91,10 +97,16 @@ impl Prediction {
 
     /// Linearized bands at theta from `cov`, a covariance of theta (n x n row-major, on the parameter scales).
     pub fn linear(&self, theta: &[f64], cov: &[f64], level: f64) -> Result<Vec<LinearBand>, String> {
+        self.linear_dof(theta, cov, level, None)
+    }
+
+    /// As `linear`, with Student's t multiplier for `dof` degrees of freedom when the measurement error behind `cov`
+    /// was estimated from the same data (see `fisher_dof`); None gives the normal multiplier.
+    pub fn linear_dof(&self, theta: &[f64], cov: &[f64], level: f64, dof: Option<f64>) -> Result<Vec<LinearBand>, String> {
         let n = self.n_free();
         if cov.len() != n * n { return Err(format!("covariance: expected {n} x {n} values, got {}", cov.len())); }
         if !(level > 0.0 && level < 1.0) { return Err("level must be in (0, 1)".into()); }
-        let z = normal_quantile(0.5 + 0.5 * level);
+        let z = interval_multiplier(level, dof);
         let (y, dy) = self.values_sens(theta)?;
         Ok(y.iter().enumerate().map(|(i, &v)| {
             let g = &dy[i * n..(i + 1) * n];
@@ -108,12 +120,48 @@ impl Prediction {
     /// interval at `level` of the members' outputs. Members whose simulation fails are left out; their number is
     /// returned with the bands. Members run in parallel; the result does not depend on the number of threads.
     pub fn ensemble(&self, thetas: &[f64], level: f64) -> Result<(Vec<EnsembleBand>, usize), String> {
+        self.ensemble_with(thetas, level, None)
+    }
+
+    /// As `ensemble`, with the measurement noise added: each member's output at each point gets one draw of the
+    /// observable's noise (normal or Laplace with the point's sigma at that member, on the observable's transformed
+    /// scale). The band then covers new measurements, not only the model output; with posterior draws it is the
+    /// posterior predictive band. Every output must be an observable of the problem (a formula has no noise model).
+    /// Member b draws from its own stream of `seed`, so the result does not depend on the number of threads.
+    pub fn ensemble_noise(&self, thetas: &[f64], level: f64, seed: u64) -> Result<(Vec<EnsembleBand>, usize), String> {
+        self.ensemble_with(thetas, level, Some(seed))
+    }
+
+    fn ensemble_with(&self, thetas: &[f64], level: f64, noise: Option<u64>) -> Result<(Vec<EnsembleBand>, usize), String> {
         let n = self.n_free();
         if n == 0 || thetas.is_empty() || thetas.len() % n != 0 {
             return Err(format!("ensemble: expected members x {n} parameter values, got {}", thetas.len()));
         }
         if !(level > 0.0 && level < 1.0) { return Err("level must be in (0, 1)".into()); }
-        let runs: Vec<Option<Vec<f64>>> = thetas.par_chunks(n).map(|t| self.values(t).ok()).collect();
+        let p = &self.problem;
+        // the observable of each point (in measurement order, the order of the points)
+        let obs: Vec<&ObservableDef> = p.measurements.iter()
+            .map(|m| p.observables.iter().find(|o| o.id == m.observable).expect("observable of a point")).collect();
+        if noise.is_some() {
+            if let Some(pt) = self.points.iter().zip(&obs).find(|(_, o)| o.id.starts_with("__prediction_output_")) {
+                return Err(format!("noise: output '{}' is a formula, not an observable of the problem; only an \
+                                    observable has a noise model", pt.0.output));
+            }
+        }
+        let runs: Vec<Option<Vec<f64>>> = thetas.par_chunks(n).enumerate().map(|(b, t)| match noise {
+            None => self.values(t).ok(),
+            Some(seed) => {
+                let (y, sig) = p.predict(t).ok()?;
+                let mut r = stream(seed, b);
+                Some(y.iter().zip(&sig).zip(&obs).map(|((&y, &s), o)| {
+                    let e = match o.noise {
+                        Noise::Normal => normal(&mut r),
+                        Noise::Laplace => { let u = r.unif() - 0.5; -u.signum() * (1.0 - 2.0 * u.abs()).max(f64::MIN_POSITIVE).ln() }
+                    };
+                    o.transform.unscale(o.transform.scale(y) + s * e)
+                }).collect())
+            }
+        }).collect();
         let ok: Vec<&Vec<f64>> = runs.iter().flatten().collect();
         let failed = runs.len() - ok.len();
         if ok.is_empty() { return Err("ensemble: every member failed to simulate".into()); }

@@ -22,7 +22,7 @@ before, and use roadrunner_nitro where the extensions are needed.
 | API | Headers | What it does | Status |
 |-----|---------|--------------|--------|
 | libroadrunner's C API | `rrc_api.h`, `rrc_types.h`, `rrc_utilities.h` | Load SBML, simulate, steady states, metabolic control analysis, stochastic simulation: the functions of libroadrunner's C wrapper, so programs written for libroadrunner work unchanged | Stable |
-| Parameter estimation | `rrc_fit.h` (functions prefixed `fit`) | Fit models to data: PEtab problems or problems built in C, exact gradients, local and global optimizers, Fisher and profile-likelihood intervals, the bootstrap, prediction bands | Provisional in 1.0: may still change in 1.x |
+| Parameter estimation | `rrc_fit.h` (functions prefixed `fit`) | Fit models to data: PEtab problems or problems built in C, exact gradients, local and global optimizers, Fisher and profile-likelihood intervals, the bootstrap, prediction bands, the Laplace approximation and posterior sampling (MCMC) | Provisional in 1.0: may still change in 1.x |
 | Bifurcation analysis | `rrc_bif.h` (functions prefixed `bif`) | Follow steady states in a parameter, with their stability; locate and classify folds, branch points and Hopf points; switch branches; fold and Hopf curves in two parameters; periodic orbits and their bifurcations; automatic diagrams | Provisional in 1.0: may still change in 1.x |
 | Bode plots | `rrc_bode.h` (`bodeRun`) | The frequency response of a model at its steady state for Bode plots: gain (also in dB) and unwrapped phase of a species or reaction rate against a sinusoidal input on a parameter or boundary species, exact derivatives | Provisional in 1.0: may still change in 1.x |
 
@@ -130,6 +130,8 @@ The fitting API, page by page:
 - \ref fit_optimization "Optimization": options, local methods (fitSetMethod), global searches, results
 - \ref fit_fisher "Fisher-information intervals", \ref fit_profile "Profile likelihood", \ref fit_bootstrap "Bootstrap"
 - \ref fit_prediction "Predictions and prediction bands"
+- \ref fit_sampling "Laplace approximation and posterior sampling (MCMC)": fit first, then sample from the fit's
+  optima (the complete program: `capi/examples/sample.c`)
 
 The page of rrc_fit.h describes what the fitting API covers and refuses.
 

@@ -1,0 +1,170 @@
+"""Parameter uncertainty three ways, each run to completion, on small PEtab problems: how long each method takes and
+what intervals it gives.
+
+Per problem, in the order given: a multistart fit (50 starts), then from its best point
+  profiles    profile likelihood of every parameter (95% intervals);
+  bootstrap   parametric bootstrap, 1000 replicates (95% percentile intervals);
+  metropolis  adaptive Metropolis without tempering, 4 chains all started at the best fit (as pyPESTO samples from
+              the best optimizer result; a problem with a second, worse optimum is explored around the best), run in chunks of 10 000 iterations until it has
+              converged (R-hat <= 1.01 and bulk and tail ESS >= 100 per chain for every parameter, burn-in found),
+              or until 36 hours have passed (then recorded as not converged); 95% credible intervals.
+No other time limits. Intervals are reported on the parameters' scales and as linear values. The JSON is written after
+every method; a rerun with the same --out skips problems already finished.
+
+Progress: every phase logs at least every --progress-every seconds (default 60) from the methods' own progress
+callbacks, which only report and never stop a run: fit starts finished of 50 (best objective so far), profile
+directions finished, bootstrap replicates finished of 1000, Metropolis iterations (and R-hat and ESS after each chunk);
+each line with the time elapsed in the phase and, from the rate so far, an estimate of the time left.
+
+    python benchmarks/compare_methods.py PROBLEMS_DIR --out results.json NAME [NAME ...] [--threads 12]
+        [--progress-every 60]
+"""
+import argparse
+import json
+import os
+import sys
+import time
+import warnings
+
+import numpy as np
+
+CHUNK = 10_000
+MCMC_LIMIT_S = 36 * 3600.0
+T0 = time.time()
+
+
+def log(msg):
+    print(f'{time.strftime("%H:%M:%S")} [{time.time() - T0:8.0f} s] {msg}', flush=True)
+
+
+PROGRESS_EVERY = 60.0
+
+
+def hms(s):
+    s = int(round(s))
+    return f'{s // 3600}h{s % 3600 // 60:02d}m' if s >= 3600 else f'{s // 60}m{s % 60:02d}s'
+
+
+class Progress:
+    """A progress callback for fit, profile, bootstrap and sample: logs `what: done of total, elapsed, about X left`
+    at most every PROGRESS_EVERY seconds, plus the third value it is given (best objective, or acceptance). Returns
+    False: it never stops the run."""
+
+    def __init__(self, what, extra=''):
+        self.what, self.extra, self.t0, self.last = what, extra, time.time(), time.time()
+
+    def __call__(self, done, total, third=None):
+        now = time.time()
+        if now - self.last >= PROGRESS_EVERY:
+            self.last = now
+            el = now - self.t0
+            left = f', about {hms(el / done * (total - done))} left' if done and total and done < total else ''
+            more = f', {self.extra} {third:.6g}' if self.extra and third is not None else ''
+            log(f'    {self.what}: {done} of {total}, {hms(el)} elapsed{left}{more}')
+        return False
+
+
+def save(res, path):
+    with open(path, 'w') as fh:
+        json.dump(res, fh, indent=1)
+
+
+def run(path, name, threads, res, out):
+    from roadrunner_nitro import fit
+    p = fit.Problem.from_petab(os.path.join(path, name, 'v1', 'problem.yaml'))
+    ids = list(p.free_ids)
+    row = dict(problem=name, n_free=len(ids), n_meas=len(p.measurement_table()), ids=ids, scales=list(p.scales))
+    res['problems'].append(row)
+    unscale = {'lin': lambda v: v, 'log': np.exp, 'log10': lambda v: 10.0 ** v}
+    to_lin = lambda k, v: None if v is None else float(unscale[p.scales[k]](v))  # noqa: E731
+
+    log(f'{name}: {len(ids)} parameters, {row["n_meas"]} measurements; fit (50 starts)')
+    t = time.time()
+    f = p.fit(n_starts=50, seed=1, threads=threads, callback=Progress('fit, starts finished', 'best objective'))
+    row['fit'] = dict(seconds=time.time() - t, best=float(f.value[0]), n_at_best=int(f.n_at_best()),
+                      x=[float(v) for v in f.best])
+    log(f'  fit {row["fit"]["seconds"]:.1f} s, best {f.value[0]:.6f}')
+    save(res, out)
+
+    t = time.time()
+    log(f'  profiles: {2 * len(ids)} directions')
+    pr = p.profile(f.best, level=0.95, threads=threads, callback=Progress('profiles, directions finished'))
+    iv = pr.intervals
+    row['profiles'] = dict(seconds=time.time() - t,
+                           intervals=[list(iv[i]) for i in ids],
+                           intervals_linear=[[to_lin(k, iv[i][0]), to_lin(k, iv[i][1])] for k, i in enumerate(ids)],
+                           identifiable=[bool(pr.identifiable[i]) for i in ids],
+                           better=None if pr.better is None else float(pr.better[0]))
+    log(f'  profiles {row["profiles"]["seconds"]:.1f} s')
+    save(res, out)
+
+    t = time.time()
+    log('  bootstrap: 1000 replicates')
+    bs = p.bootstrap(f.best, kind='parametric', n=1000, seed=1, level=0.95, threads=threads,
+                     callback=Progress('bootstrap, replicates finished', 'best objective'))
+    row['bootstrap'] = dict(seconds=time.time() - t, replicates=int(np.sum(np.asarray(bs.converged, dtype=bool))),
+                            n_failed=int(bs.n_failed),
+                            intervals=[[float(lo), float(hi)] for lo, hi in zip(bs.lower, bs.upper)],
+                            intervals_linear=[[to_lin(k, lo), to_lin(k, hi)] for k, (lo, hi) in enumerate(zip(bs.lower, bs.upper))],
+                            at_bound=[bool(v) for v in bs.at_bound])
+    log(f'  bootstrap {row["bootstrap"]["seconds"]:.1f} s ({row["bootstrap"]["replicates"]} replicates)')
+    save(res, out)
+
+    t = time.time()
+    with warnings.catch_warnings():
+        warnings.simplefilter('ignore')
+        log(f'  metropolis: chunks of {CHUNK} iterations until converged (at most {MCMC_LIMIT_S / 3600:.0f} h)')
+        s = p.sample(n=CHUNK, chains=4, temperatures=1, start=[list(f.best)], seed=1, threads=threads,
+                     callback=Progress('metropolis, first chunk, iterations', 'acceptance'))
+        chunks = [dict(iterations=s.iterations, seconds=time.time() - t, max_rhat=float(np.nanmax(s.rhat)),
+                       min_ess=float(np.min(s.ess_bulk)), flagged=len(s.flagged), burn_in=s.burn_in)]
+        log(f'  metropolis {s.iterations} iterations, {chunks[-1]["seconds"]:.0f} s: max R-hat {chunks[-1]["max_rhat"]:.4f}, '
+            f'flagged {chunks[-1]["flagged"]}')
+        while (s.flagged or s.burn_in_failed) and time.time() - t < MCMC_LIMIT_S:
+            s = s.continue_(CHUNK, callback=Progress(f'metropolis, chunk {len(chunks) + 1}, iterations', 'acceptance'))
+            chunks.append(dict(iterations=s.iterations, seconds=time.time() - t, max_rhat=float(np.nanmax(s.rhat)),
+                               min_ess=float(np.min(s.ess_bulk)), flagged=len(s.flagged), burn_in=s.burn_in))
+            if True:  # after every chunk: iterations, R-hat, ESS
+                log(f'  metropolis {s.iterations} iterations, {chunks[-1]["seconds"]:.0f} s: max R-hat '
+                    f'{chunks[-1]["max_rhat"]:.4f}, min ESS {chunks[-1]["min_ess"]:.0f}, flagged {chunks[-1]["flagged"]}')
+            row['metropolis'] = dict(seconds=time.time() - t, converged=False, iterations=s.iterations, chunks=chunks)
+            save(res, out)
+    converged = not (s.flagged or s.burn_in_failed)
+    row['metropolis'] = dict(seconds=time.time() - t, converged=converged, iterations=s.iterations, burn_in=s.burn_in,
+                             evaluations=s.evaluations, max_rhat=float(np.nanmax(s.rhat)),
+                             ess_bulk=[float(v) for v in s.ess_bulk], ess_tail=[float(v) for v in s.ess_tail],
+                             flagged=[s.ids[k] for k in s.flagged], acceptance=float(np.mean(s.acceptance)),
+                             intervals=[[float(lo), float(hi)] for lo, hi in zip(s.lower, s.upper)],
+                             intervals_linear=[[float(lo), float(hi)] for lo, hi in zip(s.lower_linear, s.upper_linear)],
+                             chunks=chunks)
+    log(f'  metropolis {"converged" if converged else "NOT converged"} after {s.iterations} iterations, '
+        f'{row["metropolis"]["seconds"]:.0f} s')
+    row['done'] = True
+    save(res, out)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('problems')
+    ap.add_argument('names', nargs='+')
+    ap.add_argument('--out', required=True)
+    ap.add_argument('--threads', type=int, default=12)
+    ap.add_argument('--progress-every', type=float, default=60.0, help='seconds between progress lines')
+    a = ap.parse_args()
+    global PROGRESS_EVERY
+    PROGRESS_EVERY = a.progress_every
+    from roadrunner_nitro import __version__
+    res = json.load(open(a.out)) if os.path.exists(a.out) else dict(
+        meta=dict(host=__import__('socket').gethostname(), threads=a.threads, chunk=CHUNK,
+                  mcmc_limit_h=MCMC_LIMIT_S / 3600, nitro=__version__,
+                  started=time.strftime('%Y-%m-%d %H:%M')), problems=[])
+    res['problems'] = [r for r in res['problems'] if r.get('done')]  # an unfinished problem is run again
+    done = {r['problem'] for r in res['problems']}
+    for n in a.names:
+        if n not in done:
+            run(a.problems, n, a.threads, res, a.out)
+    log('all done')
+
+
+if __name__ == '__main__':
+    main()

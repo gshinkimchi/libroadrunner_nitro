@@ -56,7 +56,7 @@ pub(crate) fn rename_ids(src: &str, map: &HashMap<String, String>) -> String {
 
 /// The model parameter numbering experiments with periods after the first (set by each one's condition; 0 in
 /// pre-equilibration and elsewhere, where no period event fires).
-const EXPERIMENT_PAR: &str = "__petab_experiment";
+pub const EXPERIMENT_PAR: &str = "__petab_experiment";
 
 /// Periods after the first as SBML events: for (experiment j, start time t, changes), an event triggered by
 /// time >= t and __petab_experiment == j assigns every target its value, all evaluated before any is assigned
@@ -64,7 +64,7 @@ const EXPERIMENT_PAR: &str = "__petab_experiment";
 /// gives these events PEtab's semantics for compartment changes (crate::sbml::PETAB_PERIOD). The engine's events then carry the sensitivities. Targets
 /// become non-constant; parameter-table ids a value uses that the model lacks are added as model parameters (the
 /// parameter table then sets them, as it sets any model parameter).
-fn add_period_events(sbml: &str, later: &[(usize, f64, Vec<(String, Value)>)], params: &[ParamDef]) -> Result<String, String> {
+pub fn add_period_events(sbml: &str, later: &[(usize, f64, Vec<(String, Value)>)], params: &[ParamDef]) -> Result<String, String> {
     use sbml_io::{Math, Number, Op, Symbol};
     let mut doc = sbml_io::read(sbml).map_err(|e| format!("SBML: {}", e.first().map_or(String::new(), |d| format!("{d:?}"))))?.document;
     let m = doc.model.as_mut().ok_or("SBML: no model")?;

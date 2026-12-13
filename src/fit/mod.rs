@@ -10,23 +10,28 @@
 //! - `predict`: chosen outputs at chosen times, linearized and ensemble prediction bands.
 pub mod bootstrap;
 pub mod global;
+pub mod laplace;
 pub mod lbfgsb;
 pub mod lm;
 pub mod nm;
+pub mod nuts;
 pub mod optimize;
 pub mod petab;
 pub mod petab2;
 pub mod predict;
 pub mod problem;
 pub mod profile;
+pub mod sample;
 #[cfg(feature = "python")]
 pub mod py;
 pub mod trf;
 
-pub use bootstrap::{bootstrap, Bootstrap, BootstrapOptions, Kind, Replicate};
+pub use bootstrap::{bootstrap, refit, Bootstrap, BootstrapOptions, Kind, Replicate};
 pub use global::{Global, GlobalOptions, GlobalResult};
 pub use predict::{PredPoint, Prediction};
-pub use optimize::{fisher, fit, fit_observed, EvalProgress, FitOptions, FitResult, Fisher, GlobalSummary, Method, StartResult};
+pub use optimize::{fisher, fisher_dof, interval_multiplier, t_quantile, fit, fit_observed, EvalProgress, FitOptions, FitResult, Fisher, GlobalSummary, Method, StartResult};
+pub use laplace::{hessian, laplace, Laplace};
+pub use sample::{sample, ParamSummary, SampleOptions, SampleProgress, SampleState, Sampler, Samples};
 pub use profile::{profile, End, ParamProfile, ProfileOptions, ProfilePoint, Profiles};
 pub use problem::{Data, Eval, LazyProblem, Measurement, Prior, PriorKind, Noise, ObservableDef, ParamDef, Problem, ProblemDef, Scale, Value};
 
@@ -350,6 +355,33 @@ mod tests {
         // errors: unknown condition, wrong covariance size
         assert!(Prediction::new(&def, &[], &[PredPoint { condition: "nope".into(), preeq: String::new(), output: "A".into(), time: 1.0 }], 1e-8, 1e-12).is_err());
         assert!(pr.linear(&theta, &[1.0], 0.95).is_err());
+    }
+
+    #[test]
+    fn ensemble_noise_adds_the_measurement_noise() {
+        // identical members: the band is the noise alone, y +/- 1.96 sigma (sigma 0.1, normal), median at y
+        let def = exp_problem();
+        let times = [0.5, 2.0, 8.0];
+        let pts: Vec<PredPoint> = times.iter()
+            .map(|&t| PredPoint { condition: "c".into(), preeq: String::new(), output: "y".into(), time: t }).collect();
+        let pr = Prediction::new(&def, &[], &pts, 1e-11, 1e-14).unwrap();
+        let theta = [4.0, 0.25f64.log10()];
+        let y = pr.values(&theta).unwrap();
+        let members: Vec<f64> = (0..20000).flat_map(|_| theta).collect();
+        let (b, failed) = pr.ensemble_noise(&members, 0.95, 7).unwrap();
+        assert_eq!(failed, 0);
+        for (r, (b, v)) in b.iter().zip(&y).enumerate() {
+            assert!((b[0] - v).abs() < 0.01, "median {r}: {} vs {v}", b[0]);
+            assert!(((b[2] - b[1]) - 2.0 * 1.959964 * 0.1).abs() < 0.02, "width {r}: {}", b[2] - b[1]);
+        }
+        // the same seed gives the same band, whatever the threads; another seed a different one
+        assert_eq!(pr.ensemble_noise(&members, 0.95, 7).unwrap().0, b);
+        assert_ne!(pr.ensemble_noise(&members, 0.95, 8).unwrap().0, b);
+        // a formula output has no noise model
+        let f = Prediction::new(&def, &[], &[PredPoint { condition: "c".into(), preeq: String::new(), output: "2*A".into(), time: 1.0 }],
+                                1e-8, 1e-12).unwrap();
+        assert!(f.ensemble_noise(&theta, 0.95, 1).is_err());
+        assert!(f.ensemble(&theta, 0.95).is_ok());
     }
 
     /// A prediction of `outs` at `times` for a model with events, every parameter estimated on a linear scale.
@@ -731,7 +763,7 @@ mod tests {
         for k in 0..2 { assert!((e2.grad[k] - 2.0 * e1.grad[k]).abs() < 1e-9 * (1.0 + e1.grad[k].abs())); }
         let ss = |e: &Eval| 0.5 * e.res.iter().map(|v| v * v).sum::<f64>();
         assert!((ss(&e2) - 2.0 * ss(&e1)).abs() < 1e-9 * (1.0 + ss(&e1)));
-        for kind in [Kind::Nonparametric, Kind::Parametric] {
+        for kind in [Kind::Nonparametric, Kind::Parametric, Kind::Residual] {
             let o = BootstrapOptions { kind, n: 60, seed: 3, ..Default::default() };
             let b = bootstrap(&p, x, &o, None).unwrap();
             assert_eq!(b.replicates.len(), 60);
@@ -751,10 +783,11 @@ mod tests {
         let times: Vec<f64> = (1..=20).map(|i| 0.5 * i as f64).collect();
         let (a0, k) = (5.0f64, 0.3f64);
         let truth = [a0, k.log10()];
-        let mut rng = crate::model::Rng::new(11);
         let gauss = |r: &mut crate::model::Rng| (-2.0 * r.unif().ln()).sqrt() * (2.0 * std::f64::consts::PI * r.unif()).cos();
         let datasets: usize = std::env::var("RRN_COVERAGE_DATASETS").ok().and_then(|v| v.parse().ok()).unwrap_or(200);
-        for kind in [Kind::Parametric, Kind::Nonparametric] {
+        for kind in [Kind::Parametric, Kind::Residual, Kind::Nonparametric] {
+            // the same synthetic data sets for every kind
+            let mut rng = crate::model::Rng::new(11);
             let mut hits = [0usize; 2];
             let mut wald = [0usize; 2];
             for ds in 0..datasets {
