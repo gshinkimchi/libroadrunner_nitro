@@ -371,7 +371,8 @@ impl PyFitProblem {
         d.set_item("x", arr(py, r.replicates.iter().flat_map(|q| q.x.clone()).collect(), &[nr, nf])?)?;
         d.set_item("value", arr(py, r.replicates.iter().map(|q| q.nllh).collect(), &[nr])?)?;
         d.set_item("converged", r.replicates.iter().map(|q| q.used()).collect::<Vec<_>>())?;
-        d.set_item("message", r.replicates.iter().map(|q| q.status.message()).collect::<Vec<_>>())?;
+        d.set_item("message", r.replicates.iter().map(|q| q.message()).collect::<Vec<_>>())?;
+        d.set_item("value_theta", arr(py, r.replicates.iter().map(|q| q.nllh_theta).collect(), &[nr])?)?;
         d.set_item("at_bound", r.at_bound.clone())?;
         d.set_item("lower", arr(py, r.lower.clone(), &[nf])?)?;
         d.set_item("upper", arr(py, r.upper.clone(), &[nf])?)?;

@@ -659,8 +659,10 @@ class BootstrapResult:
     replicate on its own data), converged (the replicate is used: its fit ended at a minimum, including L-BFGS-B's
     "no further decrease along the search direction", which there means the minimum is reached to the precision of
     the integrated objective); percentile intervals lower / upper and median over the used replicates; n_failed
-    replicates left out (no evaluable point, evaluation budget used up, cancelled); message: why each replicate's fit
-    stopped. at_bound: the fit sits at
+    replicates left out (no evaluable point, evaluation budget used up, cancelled, or an end worse than value_theta);
+    message: why each replicate's fit stopped or was left out. value_theta: the fit's own parameters' objective on
+    each replicate's data. A replicate's fit starts there, so it must end at or below it; one that ends above it is
+    in a poorer valley and is left out. at_bound: the fit sits at
     a bound for that parameter, where replicates started from the fit tend to stay, so its interval can look
     narrow although the data do not determine it: check its profile."""
     ids: list
@@ -677,6 +679,7 @@ class BootstrapResult:
     n_failed: int
     at_bound: list
     scales: list = field(default_factory=list)
+    value_theta: np.ndarray = None
 
     def _lin(self, v):
         return np.array([float(_unscale(s, x)) for s, x in zip(self.scales, v)])

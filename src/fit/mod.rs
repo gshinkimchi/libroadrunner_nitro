@@ -769,6 +769,10 @@ mod tests {
             assert_eq!(b.replicates.len(), 60);
             assert!(b.n_failed < 3, "{kind:?}: {} failed", b.n_failed);
             for k in 0..2 { assert!(b.lower[k] < x[k] && x[k] < b.upper[k], "{kind:?} {k}: {} {} {}", b.lower[k], x[k], b.upper[k]); }
+            // every replicate's fit starts at x, so a used one ends at or below x's objective on its data
+            for r in b.replicates.iter().filter(|r| r.used()) {
+                assert!(r.nllh_theta.is_finite() && r.nllh <= r.nllh_theta + 1e-6 * r.nllh_theta.abs().max(1.0), "{kind:?}: {} > {}", r.nllh, r.nllh_theta);
+            }
             // the same on one thread, to the last bit
             let b1 = bootstrap(&p, x, &BootstrapOptions { threads: 1, ..o.clone() }, None).unwrap();
             assert_eq!(b1.replicates.iter().map(|r| r.nllh.to_bits()).collect::<Vec<_>>(), b.replicates.iter().map(|r| r.nllh.to_bits()).collect::<Vec<_>>());
@@ -817,6 +821,12 @@ mod tests {
         // the default is one start, unchanged
         let bd = bootstrap(&p, &other, &BootstrapOptions { starts: 1, ..base.clone() }, None).unwrap();
         assert_eq!(bd.replicates.iter().map(|r| r.x[0].to_bits()).collect::<Vec<_>>(), b1.replicates.iter().map(|r| r.x[0].to_bits()).collect::<Vec<_>>());
+        // a replicate that ends above the starting point's objective on its own data is in a poorer valley: left
+        // out, and said so
+        let poor = Replicate { x: vec![1.0], nllh: 50.0, status: trf::Status::Ftol, nllh_theta: 10.0 };
+        assert!(poor.worse_than_theta() && !poor.used() && poor.message().contains("poorer valley"));
+        let good = Replicate { nllh: 9.5, ..poor.clone() };
+        assert!(!good.worse_than_theta() && good.used());
     }
 
     /// Stage 3 gate: coverage of 95% bootstrap intervals over synthetic data sets drawn from known parameters

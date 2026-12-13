@@ -83,15 +83,30 @@ pub struct Replicate {
     /// the objective on the replicate's data
     pub nllh: f64,
     pub status: Status,
+    /// the fit's own parameters (theta) on the replicate's data: a fit of the replicate must end at or below it,
+    /// since it starts there; NaN if theta cannot be evaluated on that data
+    pub nllh_theta: f64,
 }
 
 impl Replicate {
+    /// The replicate's fit ended above theta's objective on the same data: in a worse valley than the point it
+    /// started from (a run from theta that ran out of evaluations, beaten by a start that ended in a poor minimum).
+    pub fn worse_than_theta(&self) -> bool {
+        self.nllh_theta.is_finite() && self.nllh > self.nllh_theta + 1e-6 * self.nllh_theta.abs().max(1.0)
+    }
     /// Used in the intervals: the replicate's fit ended at a minimum. L-BFGS-B's "no further decrease along the
     /// search direction" counts: started at the fit, it almost always means the minimum is reached to the precision
     /// of the integrated objective (Boehm: 108 of 1000 replicates). Left out: no evaluable point, budget used up,
-    /// cancelled.
+    /// cancelled, or an end worse than theta on the same data (worse_than_theta).
     pub fn used(&self) -> bool {
         !matches!(self.status, Status::Failed | Status::MaxEval | Status::Cancelled) && self.nllh.is_finite()
+            && !self.worse_than_theta()
+    }
+    /// Why the replicate is left out, or why its fit stopped.
+    pub fn message(&self) -> &'static str {
+        if self.nllh.is_finite() && self.worse_than_theta() && !matches!(self.status, Status::Failed | Status::MaxEval | Status::Cancelled) {
+            "ended worse than the fit's own parameters on the same data (a poorer valley)"
+        } else { self.status.message() }
     }
 }
 
@@ -149,7 +164,9 @@ fn run_value(p: &Problem, d: &Data, local: Local, t: &LocalRun) -> f64 {
 fn ended_well(t: &LocalRun, f: f64) -> bool { !matches!(t.status, Status::Failed | Status::MaxEval | Status::Cancelled) && f.is_finite() }
 
 /// One replicate's fit: the local run from x0, plus the extra starts or the global search the options ask for; the
-/// run that ended at a minimum with the lowest objective (else the lowest of any), and its objective.
+/// run with the lowest objective (of two within 1e-9 of each other, the one that ended at a minimum), and its
+/// objective. The lowest wins even when its run ran out of evaluations: preferring any run that ended at a minimum
+/// kept poor minima found from far starts over a run from x0 that was near the right one (Oliveira: 208 of 1000).
 #[allow(clippy::too_many_arguments)]
 fn fit_replicate(p: &Problem, w: &Wrap, d: &Data, local: Local, x0: &[f64], lb: &[f64], ub: &[f64], o: &BootstrapOptions,
                  rseed: u64) -> (LocalRun, f64) {
@@ -168,8 +185,8 @@ fn fit_replicate(p: &Problem, w: &Wrap, d: &Data, local: Local, x0: &[f64], lb: 
         let better = match &best {
             None => true,
             Some((bt, bf)) => {
-                let (ok, bok) = (ended_well(&t, f), ended_well(bt, *bf));
-                (ok && !bok) || (ok == bok && f < *bf) || (!bf.is_finite() && f.is_finite())
+                let tie = f.is_finite() && bf.is_finite() && (f - *bf).abs() <= 1e-9 * bf.abs().max(1.0);
+                if tie { ended_well(&t, f) && !ended_well(bt, *bf) } else { f < *bf || (!bf.is_finite() && f.is_finite()) }
             }
         };
         if better { best = Some((t, f)); }
@@ -238,7 +255,7 @@ pub fn bootstrap(p: &Problem, theta: &[f64], o: &BootstrapOptions, progress: Opt
     let done = Mutex::new((0usize, f64::INFINITY));
     let run = || -> Vec<Replicate> {
         (0..o.n).into_par_iter().map(|b| {
-            if stop.load(Ordering::Relaxed) { return Replicate { x: x0.clone(), nllh: f64::NAN, status: Status::Cancelled }; }
+            if stop.load(Ordering::Relaxed) { return Replicate { x: x0.clone(), nllh: f64::NAN, status: Status::Cancelled, nllh_theta: f64::NAN }; }
             let mut r = stream(o.seed, b);
             let d = match o.kind {
                 Kind::Nonparametric => {
@@ -271,7 +288,8 @@ pub fn bootstrap(p: &Problem, theta: &[f64], o: &BootstrapOptions, progress: Opt
             // leaves every replicate exactly as before)
             let rseed = if o.starts > 1 || o.global.is_some() { r.next_u64() } else { 0 };
             let (t, nllh) = fit_replicate(p, &w, &d, local, &x0, &lb, &ub, o, rseed);
-            let rep = Replicate { x: t.x, nllh, status: t.status };
+            let nllh_theta = p.evaluate_data(&x0, false, false, Some(&d)).map_or(f64::NAN, |e| e.nllh);
+            let rep = Replicate { x: t.x, nllh, status: t.status, nllh_theta };
             if let Some(cb) = progress {
                 let mut g = done.lock().unwrap();
                 g.0 += 1;
