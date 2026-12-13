@@ -631,6 +631,14 @@ fn ess_of(chains: &[Vec<f64>]) -> f64 {
     let (m, n) = (chains.len(), chains[0].len());
     if n < 4 { return (m * n) as f64; }
     let means: Vec<f64> = chains.iter().map(|c| c.iter().sum::<f64>() / n as f64).collect();
+    // chains that did not move: no spread beyond rounding (relative 1e-12) in any chain. They carry no information;
+    // counted as perfectly mixed (or, after the FFT's rounding, as a few draws) they were called converged, as on
+    // Crauste's model, where the steps learned at a degenerate point were far below the values' precision
+    let still = chains.iter().zip(&means).all(|(c, &mu)| {
+        let (lo, hi) = c.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| (a.min(v), b.max(v)));
+        hi - lo <= 1e-12 * mu.abs().max(1e-300)
+    });
+    if still { return 0.0; }
     // every lag's autocovariance at once by FFT, O(n log n): computed lag by lag (O(n) each) the sum below ran to
     // thousands of lags on a slowly mixing chain, O(n^2), and the summary after a run took hours (Alkan)
     let ac: Vec<Vec<f64>> = chains.iter().zip(&means).map(|(c, &mu)| autocov(c, mu)).collect();
@@ -640,7 +648,9 @@ fn ess_of(chains: &[Vec<f64>]) -> f64 {
     let gm = means.iter().sum::<f64>() / m as f64;
     let b_n = if m > 1 { means.iter().map(|mu| (mu - gm).powi(2)).sum::<f64>() / (m - 1) as f64 } else { 0.0 };
     let var_plus = (n as f64 - 1.0) / n as f64 * w + b_n;
-    if !(var_plus > 0.0) { return (m * n) as f64; }
+    // no spread at all: chains that did not move (steps too small to change a value, as on Crauste's model started
+    // away from its optimum) carry no information; counting them as perfectly mixed (m n) called them converged
+    if !(var_plus > 0.0) { return 0.0; }
     let rho = |t: usize| 1.0 - (w - (0..m).map(|c| acov(c, t)).sum::<f64>() / m as f64) / var_plus;
     let s = (m * n) as f64;
     let (mut sum, mut prev, mut t) = (0.0, f64::INFINITY, 0);
@@ -1024,6 +1034,16 @@ end"),
         let far = (0..4).map(|c| { let ch = s.chain(c); (0..ch.len() / 3).filter(|&i| ch[i * 3] > 2f64.log10()).count() }).sum::<usize>();
         assert_eq!(far, 0, "draws with k1 > 2 in the cold chains");
         assert!(s.summary[0].upper < 0.6f64.log10(), "k1's upper end {}", 10f64.powf(s.summary[0].upper));
+    }
+
+    /// Chains that never move have no spread: their effective sample size is 0, so every parameter is flagged (they
+    /// were counted as perfectly mixed before, and called converged).
+    #[test]
+    fn frozen_chains_are_flagged() {
+        let frozen: Vec<Vec<f64>> = (0..4).map(|_| vec![0.307; 2500]).collect();
+        assert_eq!(ess_of(&frozen), 0.0);
+        let (_, ess_bulk, ess_tail) = diagnostics(&frozen);
+        assert!(ess_bulk < 400.0 && ess_tail < 400.0, "{ess_bulk} {ess_tail}");
     }
 
     /// Chains started in the two modes without tempering never meet: R-hat flags it.

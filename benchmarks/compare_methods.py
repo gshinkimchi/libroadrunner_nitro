@@ -1,7 +1,9 @@
 """Parameter uncertainty three ways, each run to completion, on small PEtab problems: how long each method takes and
 what intervals it gives.
 
-Per problem, in the order given: a multistart fit (50 starts), then from its best point
+Per problem, in the order given: a multistart fit (50 starts, the published parameters one of them; their objective
+is recorded), then from its best point (if the profiles find a better one, the problem is refitted from it and
+profiled again, so every method starts from the best point found)
   profiles    profile likelihood of every parameter (95% intervals);
   bootstrap   parametric bootstrap, 1000 replicates (95% percentile intervals);
   metropolis  adaptive Metropolis without tempering, 4 chains all started at the best fit (as pyPESTO samples from
@@ -79,17 +81,37 @@ def run(path, name, threads, res, out):
     unscale = {'lin': lambda v: v, 'log': np.exp, 'log10': lambda v: 10.0 ** v}
     to_lin = lambda k, v: None if v is None else float(unscale[p.scales[k]](v))  # noqa: E731
 
-    log(f'{name}: {len(ids)} parameters, {row["n_meas"]} measurements; fit (50 starts)')
+    # the published (nominal) parameters are one of the starts, and their objective is recorded: a random multistart
+    # can miss a narrow basin (Crauste: 50 starts ended at 269.39, the published parameters give 190.96)
+    x_nom = np.clip(np.asarray(p.nominal, dtype=float), *p.bounds)
+    try:
+        f_nom = float(p.objective(x_nom))
+    except Exception:  # noqa: BLE001 - a nominal point that cannot be evaluated (Lang)
+        f_nom = float('nan')
+    log(f'{name}: {len(ids)} parameters, {row["n_meas"]} measurements; objective at the published parameters '
+        f'{f_nom:.6f}; fit (50 starts, the published parameters one of them)')
     t = time.time()
-    f = p.fit(n_starts=50, seed=1, threads=threads, callback=Progress('fit, starts finished', 'best objective'))
+    f = p.fit(n_starts=50, seed=1, threads=threads, x0=x_nom, callback=Progress('fit, starts finished', 'best objective'))
     row['fit'] = dict(seconds=time.time() - t, best=float(f.value[0]), n_at_best=int(f.n_at_best()),
-                      x=[float(v) for v in f.best])
+                      nominal_objective=f_nom, x=[float(v) for v in f.best])
     log(f'  fit {row["fit"]["seconds"]:.1f} s, best {f.value[0]:.6f}')
     save(res, out)
 
-    t = time.time()
-    log(f'  profiles: {2 * len(ids)} directions')
-    pr = p.profile(f.best, level=0.95, threads=threads, callback=Progress('profiles, directions finished'))
+    # profiles; if they find a better point than the fit, refit from it and profile again (at most 5 times), so every
+    # method starts from the best point found
+    t, refits = time.time(), []
+    for attempt in range(6):
+        log(f'  profiles: {2 * len(ids)} directions')
+        pr = p.profile(f.best, level=0.95, threads=threads, callback=Progress('profiles, directions finished'))
+        if pr.better is None or attempt == 5:
+            break
+        g = p.fit(n_starts=1, seed=1, threads=threads, x0=np.asarray(pr.better[1], dtype=float))
+        log(f'  the profiles found a better point ({pr.better[0]:.6f} < {f.value[0]:.6f}): refitted from it, {g.value[0]:.6f}')
+        refits.append(dict(found=float(pr.better[0]), refit=float(g.value[0])))
+        if not g.value[0] < f.value[0]:
+            break
+        f = g
+    row['fit'].update(best=float(f.value[0]), x=[float(v) for v in f.best], refits_from_profiles=refits)
     iv = pr.intervals
     row['profiles'] = dict(seconds=time.time() - t,
                            intervals=[list(iv[i]) for i in ids],

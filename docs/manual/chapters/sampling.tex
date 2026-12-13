@@ -787,19 +787,28 @@ parameters the data do determine. The evidence follows.
 \paragraph{Three methods, each run to completion.} Profiles (95\%), a parametric bootstrap (1000 replicates) and
 adaptive Metropolis (4 chains, all started at the best fit, without tempering, run until R-hat was at most 1.01 and
 every parameter had a bulk and tail effective sample size of at least 100 per chain) were run without time limits
-on the smaller problems of the PEtab Benchmark Collection, each after a fit of 50 starts, on Theo, a second computer
+on the small and medium problems of the PEtab Benchmark Collection, each after a fit of 50 starts, on Theo, a second computer
 with 12 threads (\code{benchmarks/compare\_methods.py}; results in \code{benchmarks/results}; the tables below are
 generated from them by \code{figures/make\_method\_tables.py}):
 
 \input{chapters/method_tables}
 
-\paragraph{Time.} Profiles took at most 72 s on every problem (Salazar-Cavazos); the bootstrap took from 0.2 s to
-43 minutes, and Metropolis from 1 s to 2 hours 40 minutes. The cost of a sample depends less on the size of a model
-than on how well its data determine it: Boehm, 7 of its 9 parameters determined, converged after 20\,000 iterations
-(9 s); Rahman, 1 of 9 determined, needed 660\,000 (20 minutes); Salazar-Cavazos, 3 of 6 and slow to simulate,
-510\,000 (2 hours 40 minutes).
+\paragraph{Time.} Profiles took at most 3 minutes on every problem (Sneyd, 15 parameters); the bootstrap took from
+0.2 s to 43 minutes, and Metropolis from 1 s to more than 2 hours. The cost of a sample depends less on the size of a
+model than on how well its data determine it: Boehm, 7 of its 9 parameters determined, converged after 20\,000
+iterations (9 s); Rahman, 1 of 9 determined, needed 660\,000 (20 minutes); Salazar-Cavazos, 3 of 6 and slow to
+simulate, 510\,000 (2 hours 40 minutes); Sneyd, 10 of 15 determined, 5.8 million (2 hours 17 minutes, against
+2.9 minutes for its profiles). On two medium problems, Oliveira (12 parameters) and Okuonghae (16), Metropolis had not
+converged after 9 million iterations (about an hour each), and was still running when this was written.
 
-\paragraph{What they say.} Three patterns, in the tables above.
+\paragraph{One problem left out.} Crauste et al.\ (2017, 12 parameters) is not in the tables. Its 50-start fit stopped
+at an objective of 269.39, far above the 190.96 of the published parameters; and its model cannot be simulated, by
+libroadrunner's CVODE or by roadrunner\_nitro, once one parameter moves 2\% from that optimum, so no method of this
+chapter can step away from it. (It also showed two things since fixed: the comparison now starts one fit from the
+published parameters and refits from any better point the profiles find; and chains that do not move are now flagged
+instead of being reported as converged.)
+
+\paragraph{What they say.} Four patterns, in the tables above.
 \begin{enumerate}
   \item \textbf{A model whose data determine its parameters}: the three agree. All 9 of Blasi's parameters, all 3 of
         Perelson's, 7 of Boehm's 9: the intervals agree to within a few per cent of their width. For the standard
@@ -820,6 +829,11 @@ than on how well its data determine it: Boehm, 7 of its 9 parameters determined,
         average is set by the bounds (a parameter without a prior is uniform on its scale within them), so its
         interval moves when the bounds move. The bootstrap refits from the best point, and its replicates can stay
         stuck along a flat direction: all of Liu's replicates returned the same value of \code{beta}, 1.57.
+  \item \textbf{The bootstrap losing replicates.} On Sneyd's model only 508 of the 1000 replicates ended at a minimum
+        (one local fit each, section~\ref{sec:intervals}), and the bootstrap intervals came out far narrower than the
+        profile's and Metropolis's, which agree with each other: \code{k1} 1.65 to 3.11 against 0.0026 to 7.29 and
+        0.0058 to 6.05. The replicates the data constrain least are the ones lost, so the survivors stay close to the
+        fit. Several starts per replicate (\code{n\_starts}) guard against it.
 \end{enumerate}
 The profile interval is the one with a meaning that does not depend on the bounds: the values the data do not rule
 out (section~\ref{sec:stderr}). Where the methods disagree, it is the one to report, with its open sides, and the
