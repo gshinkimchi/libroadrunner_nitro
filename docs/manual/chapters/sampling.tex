@@ -836,6 +836,18 @@ instead of being reported as converged.)
         replicates stay close to the fit, as Liu's \code{beta} did. Where replicates are really lost (fits that could
         not be evaluated or ran out of evaluations: 362 of 1000 on Oliveira's model), the ones lost are those the data constrain least,
         and the intervals narrow further; several starts per replicate (\code{n\_starts}) guard against that.
+  \item \textbf{The bootstrap keeping bad fits.} Oliveira's model (12 parameters) shows the other side. With one
+        start per replicate 362 of the 1000 replicates were lost, and every survivor returned the same
+        \code{beta\_2}, an interval of zero width for a parameter whose profile is open on both sides. With five
+        starts (20.5 minutes against 3.6) none was lost, but 208 replicates ended in a second valley, with \code{t\_1}
+        near 18 instead of 29.5, and these are poor fits: on its own data set each of them scored an objective of 633
+        or more, against at most 181 for the other 792, with nothing between. Counted in, they stretch the intervals
+        of \code{t\_1} to 18 -- 29.8 and of the initial asymptomatic concentration to $4\times10^{-8}$ --
+        $4\times10^{-3}$; left out, the intervals are 29.2 -- 29.8 and $1.5\times10^{-8}$ -- $2.2\times10^{-6}$,
+        close to the profiles (29.2 -- 29.7 and $2.9\times10^{-7}$ -- $1.9\times10^{-6}$), and \code{beta\_2}
+        spreads from $3\times10^{-8}$ to 0.55, as its open profile says it should. A replicate counts when its fit
+        stops at a minimum, and these did; nothing checks that it is a good one. Look at the replicates'
+        objective values before trusting a bootstrap: a separate group far above the rest is a group of failed fits.
 \end{enumerate}
 The profile interval is the one with a meaning that does not depend on the bounds: the values the data do not rule
 out (section~\ref{sec:stderr}). Where the methods disagree, it is the one to report, with its open sides, and the
