@@ -765,6 +765,7 @@ pub unsafe extern "C" fn fitSetSampleOption(o: FitSampleOptionsHandle, name: *co
             "max_temperature" => { if !(value > 1.0) { return Err("max_temperature must be > 1".into()); } s.o.max_temperature = value }
             "burn_in" => s.o.burn_in = if value < 0.0 { None } else { Some(count("burn_in", 0)?) },
             "thin" => s.o.thin = count("thin", 1)?,
+            "max_draws" => s.o.max_draws = count("max_draws", 0)?,
             "seed" => s.o.seed = count("seed", 0)? as u64,
             "threads" => s.o.threads = count("threads", 0)?,
             "level" => { if !(value > 0.0 && value < 1.0) { return Err("level must be between 0 and 1".into()); } s.o.level = value }
@@ -773,7 +774,7 @@ pub unsafe extern "C" fn fitSetSampleOption(o: FitSampleOptionsHandle, name: *co
             "max_depth" => s.o.max_depth = count("max_depth", 1)?,
             "target_accept" => { if !(value > 0.0 && value < 1.0) { return Err("target_accept must be between 0 and 1".into()); } s.o.target_accept = value }
             "laplace" => s.laplace = value != 0.0,
-            _ => return Err(format!("unknown sample option '{name}' (n, chains, temperatures, max_temperature, burn_in, thin, seed, threads, level, hpd, warmup, max_depth, target_accept, laplace)")),
+            _ => return Err(format!("unknown sample option '{name}' (n, chains, temperatures, max_temperature, burn_in, thin, max_draws, seed, threads, level, hpd, warmup, max_depth, target_accept, laplace)")),
         }
         Ok(true)
     })

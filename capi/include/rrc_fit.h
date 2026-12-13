@@ -434,7 +434,9 @@ C_DECL_SPEC FitSampleOptionsHandle rrcCallConv fitCreateSampleOptions(void);
  *    the hottest (> 1);
  *  - "burn_in": iterations dropped from the start of each chain (-1, the default: the later of Geweke's test and
  *    the iteration by which every chain's log posterior has reached the median of the chains' second halves);
- *  - "thin": keep every thin-th iteration; "seed"; "threads" (0: all cores);
+ *  - "thin": keep every thin-th iteration; "max_draws": at most this many recorded draws per chain (default
+ *    1 000 000; 0: no limit): when a chain's store fills, every second draw is dropped and thin doubles, so memory
+ *    stays bounded however long the run; "seed"; "threads" (0: all cores);
  *  - "level": credible level; "hpd": 1 for highest-density intervals instead of equal-tailed;
  *  - "warmup", "max_depth", "target_accept": NUTS's tuning iterations (not recorded), at most 2^max_depth steps
  *    per draw, and the acceptance its step size is tuned toward (raise to 0.95 when there are divergences);

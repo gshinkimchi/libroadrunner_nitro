@@ -441,7 +441,7 @@ class Problem:
 
     def sample(self, n=None, chains=4, start=None, temperatures=1, burn_in='auto', seed=0, threads=0, level=0.95,
                hpd=False, thin=1, max_temperature=1e3, callback=None, proposal='laplace', method='metropolis', warmup=1000,
-               max_depth=10, target_accept=0.8):
+               max_depth=10, target_accept=0.8, max_draws=1_000_000):
         """Samples of the posterior: the likelihood times the priors, on the parameters' scales (a parameter without a
         prior is uniform within its bounds on its scale). Gives credible intervals, the joint shape of the
         uncertainty (correlations, curved or several-moded regions) and diagnostics that say whether to trust it.
@@ -475,6 +475,12 @@ class Problem:
         posterior follows the parameters' bounds and sampling can take very long. 'adaptive': small proposals
         learned from scratch.
 
+        thin: keep every thin-th iteration. max_draws: at most this many draws kept per chain (default 1 000 000; 0:
+        no limit). When a chain's store fills, every second kept draw is dropped and thin doubles, so the draws stay
+        spread over the whole run and memory stays bounded however long it runs (r.thin is the step reached). Long
+        runs of slowly mixing chains lose almost nothing by it: successive draws are nearly copies, and R-hat and the
+        effective sample sizes stay valid.
+
         Each iteration costs one objective evaluation per chain and temperature: n * chains * temperatures
         simulations of the whole problem."""
         starts = self._sample_starts(start, seed, threads)
@@ -500,10 +506,10 @@ class Problem:
             n = 1000 if method == 'nuts' else 10000
         d, state = self._p.sample(int(n), int(chains), int(temperatures), float(max_temperature), True, b, int(thin),
                                   int(seed), int(threads), starts, float(level), bool(hpd), callback, None, cov, method,
-                                  int(warmup), int(max_depth), float(target_accept))
+                                  int(warmup), int(max_depth), float(target_accept), max_draws=int(max_draws))
         opts = dict(chains=chains, temperatures=temperatures, max_temperature=max_temperature, burn_in=b, thin=thin,
                     seed=seed, threads=threads, level=level, hpd=hpd, method=method, warmup=warmup, max_depth=max_depth,
-                    target_accept=target_accept)
+                    target_accept=target_accept, max_draws=max_draws)
         r = SampleResult(d, self, state, opts)
         r.laplace = lap
         r.poorly_determined = [] if lap is None else list(lap.poorly_determined)
@@ -845,6 +851,7 @@ class SampleResult:
         self.swap_rate = [list(map(float, r)) for r in d['swap_rate']]
         self.betas = [list(map(float, r)) for r in d['betas']]
         self.iterations = int(d['iterations'])
+        self.thin = int(d.get('thin', 1))  # the thinning step reached (max_draws doubles it as the store fills)
         self.evaluations = int(d['evaluations'])
         self.level = float(d['level'])
         self.hpd = bool(d['hpd'])
@@ -927,7 +934,7 @@ class SampleResult:
                                            int(o['burn_in']), int(o['thin']), int(o['seed']), int(o['threads']), [],
                                            float(o['level']), bool(o['hpd']), callback, self._state, None,
                                            o.get('method', 'metropolis'), int(o.get('warmup', 1000)), int(o.get('max_depth', 10)),
-                                           float(o.get('target_accept', 0.8)))
+                                           float(o.get('target_accept', 0.8)), max_draws=int(o.get('max_draws', 1_000_000)))
         return SampleResult(d, self._problem, state, o)
 
     def to_dataframe(self):

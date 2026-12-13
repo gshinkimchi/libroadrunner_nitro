@@ -384,15 +384,15 @@ impl PyFitProblem {
     /// cycled over the chains (empty: the nominal values); burn_in -1: found (Geweke's test, and every chain in the bulk).
     #[pyo3(signature = (n, chains=4, temperatures=1, max_temperature=1e3, adapt_ladder=true, burn_in=-1, thin=1, seed=0,
                         threads=0, starts=vec![], level=0.95, hpd=false, callback=None, state=None, cov=None, sampler="metropolis",
-                        warmup=1000, max_depth=10, target_accept=0.8))]
+                        warmup=1000, max_depth=10, target_accept=0.8, max_draws=1_000_000))]
     #[allow(clippy::too_many_arguments)]
     fn sample<'py>(&mut self, py: Python<'py>, n: usize, chains: usize, temperatures: usize, max_temperature: f64, adapt_ladder: bool,
                    burn_in: i64, thin: usize, seed: u64, threads: usize, starts: Vec<Vec<f64>>, level: f64, hpd: bool,
                    callback: Option<Py<PyAny>>, state: Option<PyRef<'py, PySampleState>>, cov: Option<Vec<f64>>, sampler: &str,
-                   warmup: usize, max_depth: usize, target_accept: f64) -> PyResult<(Bound<'py, PyDict>, PySampleState)> {
+                   warmup: usize, max_depth: usize, target_accept: f64, max_draws: usize) -> PyResult<(Bound<'py, PyDict>, PySampleState)> {
         let p = self.get()?;
         let o = SampleOptions { n, chains, temperatures, max_temperature, adapt_ladder, burn_in: (burn_in >= 0).then_some(burn_in as usize),
-                                thin, seed, threads, start: starts, level, hpd, cov, sampler: Sampler::parse(sampler).map_err(verr)?,
+                                thin, max_draws, seed, threads, start: starts, level, hpd, cov, sampler: Sampler::parse(sampler).map_err(verr)?,
                                 warmup, max_depth, target_accept };
         let cb_err: Mutex<Option<PyErr>> = Mutex::new(None);
         let progress = |done: usize, total: usize, acc: f64| -> bool {
@@ -425,7 +425,7 @@ impl PyFitProblem {
         out.set_item("betas", r.state.betas.clone())?;
         out.set_item("iterations", r.state.iterations)?;
         out.set_item("evaluations", r.state.evaluations)?;
-        out.set_item("thin", thin)?;
+        out.set_item("thin", r.state.thin)?;  // the current step (max_draws may have doubled it)
         out.set_item("level", r.level)?;
         out.set_item("hpd", r.hpd)?;
         out.set_item("cancelled", r.cancelled)?;

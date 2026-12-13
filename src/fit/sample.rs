@@ -74,6 +74,12 @@ pub struct SampleOptions {
     pub burn_in: Option<usize>,
     /// keep every thin-th iteration (1: all)
     pub thin: usize,
+    /// at most this many recorded draws per chain (0: no limit): when a chain's store fills, every second recorded
+    /// draw is dropped and thin doubles, so the store stays spread evenly over the whole run in bounded memory. Long
+    /// runs of slowly mixing chains lose almost nothing by it (successive draws are nearly copies; R-hat and the
+    /// effective sample size stay valid); without it a run of tens of millions of iterations outgrew the computer's
+    /// memory (90 GB)
+    pub max_draws: usize,
     pub seed: u64,
     /// threads (0: rayon's default)
     pub threads: usize,
@@ -92,7 +98,8 @@ pub struct SampleOptions {
 impl Default for SampleOptions {
     fn default() -> SampleOptions {
         SampleOptions { n: 10_000, chains: 4, temperatures: 1, max_temperature: 1e3, adapt_ladder: true, burn_in: None,
-                        thin: 1, seed: 0, threads: 0, start: vec![], level: 0.95, hpd: false, cov: None, sampler: Sampler::Metropolis,
+                        thin: 1, max_draws: 1_000_000, seed: 0, threads: 0, start: vec![], level: 0.95, hpd: false, cov: None,
+                        sampler: Sampler::Metropolis,
                         warmup: 1000, max_depth: 10, target_accept: 0.8 }
     }
 }
@@ -135,6 +142,8 @@ pub struct SampleState {
     swaps: Vec<Rng>,
     /// iterations done so far, and the adaptation clock of the ladder
     pub iterations: usize,
+    /// the current thinning step: options' thin, doubled each time the store of draws filled (max_draws)
+    pub thin: usize,
     /// recorded b = 1 draws per ensemble, iteration-major (iterations x d), and their log posterior
     pub draws: Vec<Vec<f64>>,
     pub logpost: Vec<Vec<f64>>,
@@ -350,7 +359,8 @@ pub fn sample(p: &Problem, o: &SampleOptions, resume: Option<SampleState>, progr
                 betas: vec![betas_of(&w, o.max_temperature); o.chains], ladder: vec![w; o.chains], t_max: o.max_temperature,
                 swap_rate: vec![vec![0.0; o.temperatures - 1]; o.chains],
                 swaps: (0..o.chains).map(|c| stream(o.seed ^ 0x5A5A_5A5A_5A5A_5A5A, c)).collect(),
-                iterations: 0, draws: vec![vec![]; o.chains], logpost: vec![vec![]; o.chains], evaluations: o.chains * o.temperatures, nuts: None,
+                iterations: 0, thin: o.thin, draws: vec![vec![]; o.chains], logpost: vec![vec![]; o.chains],
+                evaluations: o.chains * o.temperatures, nuts: None,
                 chains,
             }
         }
@@ -393,11 +403,22 @@ pub fn sample(p: &Problem, o: &SampleOptions, resume: Option<SampleState>, progr
                     for k in 0..nt - 1 { st.ladder[c][k] += kappa * (st.swap_rate[c][k] - mean); }
                     st.betas[c] = betas_of(&st.ladder[c], t_max);
                 }
-                if (st.iterations - 1) % o.thin == 0 {
+                if (st.iterations - 1) % st.thin == 0 {
                     let ch = &st.chains[c][0];
                     st.draws[c].extend_from_slice(&ch.x);
                     st.logpost[c].push(ch.loglik + ch.logprior);
                 }
+            }
+            // the store full: keep every second recorded draw (those at iterations 1, 1 + 2 thin, ...) and record at
+            // half the rate from now on, the same in every chain
+            if o.max_draws > 0 && st.logpost[0].len() >= o.max_draws.max(2) {
+                let d = st.chains[0][0].x.len();
+                for c in 0..nc {
+                    let lp: Vec<f64> = st.logpost[c].iter().step_by(2).copied().collect();
+                    let dr: Vec<f64> = st.draws[c].chunks(d).step_by(2).flatten().copied().collect();
+                    (st.logpost[c], st.draws[c]) = (lp, dr);
+                }
+                st.thin *= 2;
             }
             if let Some(f) = progress {
                 // about 100 calls, and also whenever 2 s have passed (an iteration of a large problem can be slow)
@@ -420,7 +441,7 @@ fn sample_nuts(p: &Problem, o: &SampleOptions, resume: Option<SampleState>, prog
         Some(mut s) => { let n = s.nuts.take().ok_or("this run is not a NUTS run")?; (s, Some(n)) }
         None => {
             if o.chains == 0 { return Err("at least one chain".into()); }
-            (SampleState { chains: vec![], betas: vec![], ladder: vec![], swap_rate: vec![], swaps: vec![], t_max: 1.0, iterations: 0,
+            (SampleState { chains: vec![], betas: vec![], ladder: vec![], swap_rate: vec![], swaps: vec![], t_max: 1.0, iterations: 0, thin: 1,
                            draws: vec![vec![]; o.chains], logpost: vec![vec![]; o.chains], evaluations: 0, nuts: None }, None)
         }
     };
@@ -463,7 +484,7 @@ fn summarise(p: &Problem, st: SampleState, o: &SampleOptions, cancelled: bool, a
     let n = st.draws[0].len() / d;
     if n < 4 { return Err("too few recorded iterations to summarise (at least 4)".into()); }
     let (burn_in, burn_in_failed) = match o.burn_in {
-        Some(b) if b / o.thin.max(1) + 4 <= n => (b / o.thin.max(1), false),
+        Some(b) if b / st.thin.max(1) + 4 <= n => (b / st.thin.max(1), false),
         Some(_) => return Err(format!("burn_in leaves fewer than 4 recorded iterations of {n}")),
         None => {
             // the later of Geweke's point and the point where every chain has reached the bulk of the posterior: a
@@ -857,6 +878,38 @@ mod tests {
         let det = p11 * p22 - p12 * p12;
         let (c11, c12, c22) = (p22 / det, -p12 / det, p11 / det);
         (p, [c11 * r1 + c12 * r2, c12 * r1 + c22 * r2], [c11.sqrt(), c22.sqrt()])
+    }
+
+    /// max_draws bounds the store: 50 000 iterations kept in at most 1000 draws per chain (thin doubled to 64, the draws
+    /// exactly every 64th iteration), the posterior still right, a run in two halves the same to the last bit, and
+    /// max_draws 0 keeping everything.
+    #[test]
+    fn max_draws_thins_the_store_and_keeps_the_posterior() {
+        let (p, mean, sd) = linear_gaussian();
+        let o = SampleOptions { n: 50_000, chains: 4, temperatures: 1, seed: 9, start: vec![mean.to_vec()], max_draws: 1000,
+                                ..Default::default() };
+        let s = sample(&p, &o, None, None).unwrap();
+        assert_eq!(s.state.thin, 64);
+        let kept = s.state.logpost[0].len();
+        assert_eq!(kept, 50_000usize.div_ceil(64), "kept {kept}");
+        assert!(s.state.logpost.iter().all(|l| l.len() == kept));
+        // the kept draws are those of iterations 1, 65, 129, ... of the unthinned run
+        let full = sample(&p, &SampleOptions { max_draws: 0, ..o.clone() }, None, None).unwrap();
+        assert_eq!(full.state.thin, 1);
+        assert_eq!(full.state.logpost[0].len(), 50_000);
+        for c in 0..4 {
+            let every: Vec<f64> = full.state.logpost[c].iter().step_by(64).copied().collect();
+            assert_eq!(every, s.state.logpost[c]);
+        }
+        for k in 0..2 {
+            assert!((s.summary[k].mean - mean[k]).abs() < 0.1 * sd[k], "mean {k}: {} vs {}", s.summary[k].mean, mean[k]);
+            assert!((s.summary[k].sd / sd[k] - 1.0).abs() < 0.1, "sd {k}: {} vs {}", s.summary[k].sd, sd[k]);
+        }
+        // two halves, the second continuing the first, give the same store as one run
+        let a = sample(&p, &SampleOptions { n: 25_000, ..o.clone() }, None, None).unwrap();
+        let b = sample(&p, &SampleOptions { n: 25_000, ..o.clone() }, Some(a.state), None).unwrap();
+        assert_eq!(b.state.thin, 64);
+        assert_eq!(b.state.draws, s.state.draws);
     }
 
     /// NUTS reproduces the linear-Gaussian posterior from 1000 draws per chain (after 500 warm-up), with and without
