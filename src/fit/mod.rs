@@ -775,6 +775,50 @@ mod tests {
         }
     }
 
+    /// A replicate's best point away from where its fit starts: y = sin(k t) has several valleys in k. Started at a
+    /// local minimum that is not the best, single local refits of resampled data stay in its valley; with a multistart, or a global
+    /// search first, the replicates find the true k = 2. The extra starts are seeded per replicate, so the result
+    /// does not depend on the number of threads; the default (one start) is unchanged.
+    #[test]
+    fn bootstrap_multistart_and_global_find_the_better_valley() {
+        let times: Vec<f64> = (1..=20).map(|i| 0.5 * i as f64).collect();
+        let def = ProblemDef {
+            sbml: sbml("model m\n k = 1; y := sin(k*time)\nend"),
+            params: vec![par("k", Scale::Lin, 0.2, 4.0, 1.0, true)],
+            conditions: vec![("c".into(), vec![])],
+            observables: vec![obs("yo", "y", "0.1", Noise::Normal, Scale::Lin)],
+            measurements: times.iter().enumerate().map(|(q, &t)| Measurement {
+                condition: "c".into(), observable: "yo".into(), time: t,
+                value: (2.0 * t).sin() + 0.05 * ((q as f64) * 1.7).sin(), ..Default::default() }).collect(),
+            ..Default::default()
+        };
+        let p = Problem::new(def).unwrap();
+        // the local minima of the objective along k; the best is near 2, another one is the starting point
+        let f = |k: f64| p.evaluate(&[k], false, false).unwrap().nllh;
+        let ks: Vec<f64> = (0..=760).map(|i| 0.2 + 0.005 * i as f64).collect();
+        let fs: Vec<f64> = ks.iter().map(|&k| f(k)).collect();
+        let mut minima: Vec<(f64, f64)> = (1..ks.len() - 1).filter(|&i| fs[i] < fs[i - 1] && fs[i] < fs[i + 1]).map(|i| (fs[i], ks[i])).collect();
+        minima.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert!(minima.len() >= 2 && (minima[0].1 - 2.0).abs() < 0.05, "{minima:?}");
+        let other = refit(&p, &[minima[1].1], &Data { values: p.measurements.iter().map(|m| m.value).collect(), weights: vec![1.0; times.len()] }, Method::Auto).unwrap().0;
+        // nonparametric: the replicates resample the real measurements, so their best point stays near k = 2 (a
+        // parametric bootstrap would simulate them from the starting point, where they then fit best)
+        let base = BootstrapOptions { kind: Kind::Nonparametric, n: 40, seed: 5, ..Default::default() };
+        let med = |o: &BootstrapOptions| { let b = bootstrap(&p, &other, o, None).unwrap(); (b.median[0], b) };
+        let (single, b1) = med(&base);
+        assert!((single - other[0]).abs() < 0.1, "single start stays in its valley: {single} vs {}", other[0]);
+        let (multi, bm) = med(&BootstrapOptions { starts: 8, ..base.clone() });
+        assert!((multi - 2.0).abs() < 0.05, "multistart median {multi}");
+        let (glob, _) = med(&BootstrapOptions { global: Some(Global::Pso), global_opts: GlobalOptions { max_evals: 400, ..Default::default() }, ..base.clone() });
+        assert!((glob - 2.0).abs() < 0.05, "global median {glob}");
+        // per-replicate seeds: the same on one thread
+        let bm1 = bootstrap(&p, &other, &BootstrapOptions { starts: 8, threads: 1, ..base.clone() }, None).unwrap();
+        assert_eq!(bm1.replicates.iter().map(|r| r.x[0].to_bits()).collect::<Vec<_>>(), bm.replicates.iter().map(|r| r.x[0].to_bits()).collect::<Vec<_>>());
+        // the default is one start, unchanged
+        let bd = bootstrap(&p, &other, &BootstrapOptions { starts: 1, ..base.clone() }, None).unwrap();
+        assert_eq!(bd.replicates.iter().map(|r| r.x[0].to_bits()).collect::<Vec<_>>(), b1.replicates.iter().map(|r| r.x[0].to_bits()).collect::<Vec<_>>());
+    }
+
     /// Stage 3 gate: coverage of 95% bootstrap intervals over synthetic data sets drawn from known parameters
     /// (A(t) = A0 e^{-k t}, 20 times, normal noise 0.1). Slow: run with --ignored --nocapture.
     #[test]

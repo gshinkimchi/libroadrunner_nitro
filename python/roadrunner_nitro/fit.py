@@ -392,7 +392,8 @@ class Problem:
                             int(max_points), int(threads), callback, str(method))
         return ProfileResult(scales=self.scales, **d)
 
-    def bootstrap(self, theta, kind='parametric', n=1000, seed=0, level=0.95, threads=0, callback=None, method='auto'):
+    def bootstrap(self, theta, kind='parametric', n=1000, seed=0, level=0.95, threads=0, callback=None, method='auto',
+                  n_starts=1, global_method=None, population=0, max_evals=0):
         """Bootstrap from theta (usually fit(...).best): n replicate data sets, each fitted again from theta, and
         percentile intervals from the spread of the estimates. kind 'parametric' (default) simulates each data set
         from the fit with its noise model (new noise of the fitted size, normal or Laplace); 'residual' adds the
@@ -401,9 +402,18 @@ class Problem:
         measurements themselves with replacement (with few data points it tends to give intervals that are too
         short). The manual's section on the bootstrap explains each step by step. Replicates run in parallel; the same seed gives the
         same result whatever the number of threads. callback(finished, total, best) and method (the replicates'
-        local optimizer) as for fit."""
+        local optimizer) as for fit.
+
+        How each replicate is fitted. By default (n_starts=1) one local fit from theta: quick, but a replicate whose
+        best point lies elsewhere (another optimum, or far along a flat valley) is then missed, and a fit that stalls
+        in a flat valley runs out of evaluations and is left out; both make the intervals too narrow, most for the
+        parameters the data determine least. n_starts > 1 fits each replicate also from n_starts - 1 Latin hypercube
+        points within the bounds; global_method ('pso', 'de' or 'shade') runs a global search of the box first, seeded
+        with theta, and polishes its best point locally (population, max_evals as for fit). The lowest objective of a
+        fit that ended at a minimum is kept. Each costs about that many fits per replicate. Why each replicate's fit
+        stopped is in message; stop_reasons counts them."""
         d = self._p.bootstrap(self._theta(theta), str(kind), int(n), int(seed), float(level), int(threads), callback,
-                              str(method))
+                              str(method), int(n_starts), global_method, int(population), int(max_evals))
         return BootstrapResult(scales=self.scales, **d)
 
     def fisher(self, theta, level=0.95, dof=None):
@@ -429,7 +439,7 @@ class Problem:
         d = self._p.laplace(self._theta(theta))
         return LaplaceResult(scales=self.scales, bounds=self.bounds, level=float(level), **d)
 
-    def sample(self, n=None, chains=4, start=None, temperatures=6, burn_in='auto', seed=0, threads=0, level=0.95,
+    def sample(self, n=None, chains=4, start=None, temperatures=1, burn_in='auto', seed=0, threads=0, level=0.95,
                hpd=False, thin=1, max_temperature=1e3, callback=None, proposal='laplace', method='metropolis', warmup=1000,
                max_depth=10, target_accept=0.8):
         """Samples of the posterior: the likelihood times the priors, on the parameters' scales (a parameter without a
@@ -437,10 +447,13 @@ class Problem:
         uncertainty (correlations, curved or several-moded regions) and diagnostics that say whether to trust it.
 
         n: iterations per chain. chains: independent chains (at least 2 for R-hat; 4 by default). start: where the
-        chains begin: None (default) fits first (a multistart fit with this seed) and starts them at its best
-        distinct optima; a FitResult does the same with that fit; one point or a list of points (on the parameters'
-        scales). temperatures: chains per ensemble in the parallel-tempering ladder that lets the sampler cross
-        between separate modes (1: plain adaptive Metropolis). burn_in: 'auto' (the later of Geweke's test and the
+        chains begin: None (default) fits first (a multistart fit with this seed) and starts every chain at its best
+        point; a FitResult does the same with that fit; one point or a list of points (on the parameters' scales),
+        cycled over the chains. temperatures: 1 (default) is plain adaptive Metropolis, which explores the region
+        around the best fit; more (6, say) turns on parallel tempering, a ladder of that many chains per ensemble that
+        lets the sampler cross between separate regions of good fits, at that many times the cost per iteration. It
+        is rarely needed: separate regions that fit equally well usually point to a problem with the model (a
+        symmetry, or parameters the data cannot tell apart), better fixed in the model. burn_in: 'auto' (the later of Geweke's test and the
         iteration by which every chain's log posterior has reached the median of the chains' second halves, so that a
         chain started at a poorer optimum is held back until it has joined the others) or a number of iterations to
         drop. level, hpd: the credible level, and highest-density intervals instead of equal-tailed
@@ -448,11 +461,11 @@ class Problem:
         samples so far are kept). Chains run in parallel; the same seed gives the same samples whatever the number of
         threads. Continue a run with SampleResult.continue_(n).
 
-        method: 'metropolis' (default): adaptive Metropolis inside parallel tempering, as described above; n defaults to
+        method: 'metropolis' (default): adaptive Metropolis (with parallel tempering when temperatures > 1); n defaults to
         10 000. 'nuts': the No-U-Turn sampler (Hamiltonian Monte Carlo on the exact gradients): warmup iterations
         tune its step size and metric (not recorded), then n draws per chain (default 1000); each draw costs up to
         2^max_depth gradient evaluations but moves far along curved or correlated posteriors, where Metropolis
-        crawls; no tempering (temperatures unused), so it does not hop between separate modes. Its result reports
+        crawls; temperatures is not used. Its result reports
         divergences (transitions whose energy error blew up: the posterior has regions too curved for the step size;
         raise target_accept, e.g. 0.95), the step sizes and mean tree depths.
 
@@ -497,22 +510,16 @@ class Problem:
         return r
 
     def _sample_starts(self, start, seed, threads):
-        """Starting points for sample: the best distinct optima of a fit (made here when start is None)."""
+        """Starting points for sample: the best point of a fit (made here when start is None), for every chain, as
+        pyPESTO samples from the best optimizer result. (Starting chains at a fit's other, worse optima as well split
+        them between regions that plain adaptive Metropolis cannot cross, so they never agreed.)"""
         if start is None:
             start = self.fit(seed=seed, threads=threads)
         if isinstance(start, FitResult):
             ok = [k for k in range(len(start.value)) if np.isfinite(start.value[k])]
             if not ok:
                 raise ValueError('sample: the fit found no point to start from')
-            best = start.value[ok[0]]
-            pts = []
-            for k in ok:  # optima within a few log-likelihood units of the best, each distinct
-                if start.value[k] > best + 10:
-                    break
-                x = np.asarray(start.x[k], dtype=float)
-                if all(np.max(np.abs(x - y)) > 1e-6 for y in pts):
-                    pts.append(x)
-            return [list(map(float, p)) for p in pts]
+            return [list(map(float, np.asarray(start.x[ok[0]], dtype=float)))]
         a = np.asarray(start, dtype=float)
         if a.ndim == 1:
             return [list(map(float, a))]
@@ -715,7 +722,17 @@ class BootstrapResult:
         for k, i in enumerate(self.ids):
             note = '  (the fit is at a bound: see the profile)' if self.at_bound[k] else ''
             lines.append(f'  {i}: [{self.lower_linear[k]:.6g}, {self.upper_linear[k]:.6g}]{note}')
+        if self.n_failed:
+            lines.append('  why the replicates\' fits stopped: '
+                         + '; '.join(f'{m} {c}' for m, c in self.stop_reasons.items()))
+            lines.append('  many left out: try n_starts or global_method (bootstrap), which also widen too-narrow intervals')
         return '\n'.join(lines)
+
+    @property
+    def stop_reasons(self):
+        """{why a replicate's fit stopped: how many}, most common first (message per replicate)."""
+        from collections import Counter
+        return dict(Counter(self.message).most_common())
 
 
 def _intervals_of(other):
@@ -1572,9 +1589,10 @@ class ModelFit:
         q, start = self._sampler() if self._sampler is not None else (self.problem, self.result)
         return q.laplace(start if isinstance(start, FitResult) else start[0], level=self.level if level is None else level)
 
-    def sample(self, n=None, chains=4, seed=0, threads=0, level=None, hpd=False, temperatures=6, burn_in='auto',
+    def sample(self, n=None, chains=4, seed=0, threads=0, level=None, hpd=False, temperatures=1, burn_in='auto',
                callback=None, method='metropolis', warmup=1000):
-        """Posterior samples of this fit's parameters (Problem.sample), the chains started at the fit. The
+        """Posterior samples of this fit's parameters (Problem.sample), every chain started at the fit (plain
+        adaptive Metropolis unless temperatures > 1). The
         measurement error is sampled with the others when it was estimated (as the parameter 'sigma', on a log10
         scale); a given error stays fixed. level defaults to the fit's. method: 'metropolis' (default) or 'nuts', with
         warmup (Problem.sample). Returns a SampleResult: print it for the

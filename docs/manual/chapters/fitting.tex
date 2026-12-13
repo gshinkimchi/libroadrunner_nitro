@@ -1560,10 +1560,39 @@ narrow, while its profile shows that the data do not bound it from above at all.
 same at the lower bound: the bootstrap interval starts at the bound, $10^{-5}$, and the profile is open below.
 For a flagged parameter, use the profile.
 
-\paragraph{Failed replicates.} A replicate whose fit fails, or does not end at a minimum, is left out of the
-intervals and medians. The first line of the output gives the number left out (\code{n\_failed}). If it is more
-than a small fraction of the replicates, the intervals rest on the replicates that happened to fit and should
-not be trusted; \code{converged} and \code{message} say which replicates were left out and why.
+\paragraph{How each replicate is fitted, and failed replicates.} By default each replicate is fitted once, with
+the local method of \code{p.fit}, starting from \code{theta}: quick, and right when a replicate's best point is near
+the original one. It has two weaknesses. A replicate whose best point lies elsewhere, at another optimum or far along
+a flat valley, is not found; and a fit that creeps along a flat valley can run out of evaluations (100 per parameter
+for least squares) before it converges. Such a replicate is left out of the intervals and medians, and the ones left
+out are those the data constrain least, so the intervals come out too narrow. The first line of the output gives
+the number left out (\code{n\_failed}), and \code{b.stop\_reasons} counts why each replicate's fit stopped.
+
+Two options fit each replicate more thoroughly. \code{n\_starts} also starts it from \code{n\_starts - 1} points
+spread over the bounds (a Latin hypercube) and keeps the lowest objective; \code{global\_method} (\code{'pso'},
+\code{'de'} or \code{'shade'}) runs a global search of the box first, seeded with \code{theta}, and polishes its best
+point (\code{population} and \code{max\_evals} as for \code{p.fit}). On the Crauste problem of the PEtab collection
+(12 parameters), 200 replicates:
+
+\begin{center}
+\begin{tabular}{lrrl}
+\toprule
+Replicate fits & Time & Kept & Left out \\
+\midrule
+one start (default) & 75 s & 162 & 38: evaluations used up \\
+\code{n\_starts=5} & 143 s & 200 & none \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{lstlisting}[language=Python]
+b = p.bootstrap(r.best, n_starts=5)     # each replicate from the fit and 4 more points
+print(b.stop_reasons)                   # why the replicates' fits stopped
+\end{lstlisting}
+
+When more than a few per cent of the replicates are left out, or the parameters have several optima or flat
+directions (their profiles show it), use \code{n\_starts}; extra starts that land well converge quickly, so five
+starts cost about twice one here. \code{converged} and \code{message} give each replicate's outcome.
 
 \paragraph{The result} holds:
 
@@ -1579,8 +1608,10 @@ not be trusted; \code{converged} and \code{message} say which replicates were le
 
 \paragraph{Options.} \code{n} (default 1000) is the number of replicates, \code{level} (default 0.95) the
 confidence level, \code{seed} the random seed, \code{threads} the cores used (default 0: all), and
-\code{callback(finished, total, best)} is called as for \code{p.fit}. Replicates run in parallel, and the same
-\code{seed} gives the same replicates whatever the number of threads.
+\code{callback(finished, total, best)} is called as for \code{p.fit}; \code{n\_starts}, \code{global\_method},
+\code{population} and \code{max\_evals} choose how each replicate is fitted (above), and \code{method} its local
+optimizer. Replicates run in parallel, and the same \code{seed} gives the same replicates whatever the number of
+threads. From C: \code{fitBootstrapEx}.
 
 \subsection{Fisher intervals}
 \label{sec:fisher}

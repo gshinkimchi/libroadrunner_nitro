@@ -91,7 +91,7 @@ pub struct SampleOptions {
 
 impl Default for SampleOptions {
     fn default() -> SampleOptions {
-        SampleOptions { n: 10_000, chains: 4, temperatures: 6, max_temperature: 1e3, adapt_ladder: true, burn_in: None,
+        SampleOptions { n: 10_000, chains: 4, temperatures: 1, max_temperature: 1e3, adapt_ladder: true, burn_in: None,
                         thin: 1, seed: 0, threads: 0, start: vec![], level: 0.95, hpd: false, cov: None, sampler: Sampler::Metropolis,
                         warmup: 1000, max_depth: 10, target_accept: 0.8 }
     }

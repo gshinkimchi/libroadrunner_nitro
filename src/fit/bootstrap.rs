@@ -12,13 +12,18 @@
 //!   multiplied back by the sigma of the measurement it goes to. The shape of the noise is the data's own, not
 //!   assumed normal; the design (times, conditions) stays fixed.
 //!
-//! Each replicate is one local fit warm-started from theta (trust-region least squares or L-BFGS-B, as `fit`).
+//! Each replicate is fitted, by default, with one local fit warm-started from theta (trust-region least squares or
+//! L-BFGS-B, as `fit`). A local fit from theta can miss a replicate's best point when it lies elsewhere (another
+//! optimum, or far along a flat valley) and can stall before converging, and the replicates lost or stuck that way are
+//! the ones the data constrain least, so the intervals come out too narrow. Two options guard against it: `starts`
+//! (a multistart: theta plus starts - 1 Latin hypercube points within the bounds, the lowest objective kept) and
+//! `global` (a global search of the box, seeded with theta, then a local polish of its best point).
 //! Replicates run in parallel, each with its own seeded random stream, so a given seed gives the same result, to
 //! the last bit, whatever the number of threads. Intervals are the (1 - level) / 2 and (1 + level) / 2 quantiles
 //! of the successful replicates' estimates (linear interpolation), on the parameters' scales.
-use super::global::{normal, stream, Cost};
+use super::global::{minimize, normal, stream, Cost, Global, GlobalOptions};
 use super::lbfgsb::{LbfgsbOptions, Objective};
-use super::optimize::{in_pool, run_local, Local, Method, Progress};
+use super::optimize::{in_pool, latin_hypercube, run_local, Local, LocalRun, Method, Progress};
 use super::problem::{Data, Noise, Problem};
 use super::trf::{Residuals, Status, TrfOptions};
 use rayon::prelude::*;
@@ -56,12 +61,18 @@ pub struct BootstrapOptions {
     pub lbfgsb: LbfgsbOptions,
     /// worker threads (0: all cores)
     pub threads: usize,
+    /// local fits per replicate: theta, then starts - 1 Latin hypercube points within the bounds; the lowest
+    /// objective is kept (1: the single warm start)
+    pub starts: usize,
+    /// a global search of the box per replicate (seeded with theta), its best point then polished locally
+    pub global: Option<Global>,
+    pub global_opts: GlobalOptions,
 }
 
 impl Default for BootstrapOptions {
     fn default() -> Self {
         BootstrapOptions { kind: Kind::Parametric, n: 1000, seed: 0, level: 0.95, method: Method::Auto, trf: TrfOptions::default(),
-                           lbfgsb: LbfgsbOptions::default(), threads: 0 }
+                           lbfgsb: LbfgsbOptions::default(), threads: 0, starts: 1, global: None, global_opts: GlobalOptions::default() }
     }
 }
 
@@ -111,6 +122,50 @@ impl Objective for Wrap<'_> {
 impl Cost for Wrap<'_> {
     fn f(&self, x: &[f64]) -> Option<f64> { self.p.evaluate_data(x, false, false, Some(self.d)).ok().map(|e| e.nllh) }
     fn cancel(&self, _nfev: usize, _best: f64) -> bool { self.stop.load(Ordering::Relaxed) }
+}
+
+/// The objective of a local run on the replicate's data: a failed run has none (NaN), except L-BFGS-B's, reported as
+/// it ends; least squares: from the objective itself on that data.
+fn run_value(p: &Problem, d: &Data, local: Local, t: &LocalRun) -> f64 {
+    match local {
+        Local::Lbfgsb => t.f,
+        _ if t.status == Status::Failed => f64::NAN,
+        Local::NelderMead => t.f,
+        Local::Trf | Local::Lm => p.evaluate_data(&t.x, false, false, Some(d)).map_or(f64::NAN, |e| e.nllh),
+    }
+}
+
+/// Whether a local run ended at a minimum (as counted for the intervals).
+fn ended_well(t: &LocalRun, f: f64) -> bool { !matches!(t.status, Status::Failed | Status::MaxEval | Status::Cancelled) && f.is_finite() }
+
+/// One replicate's fit: the local run from x0, plus the extra starts or the global search the options ask for; the
+/// run that ended at a minimum with the lowest objective (else the lowest of any), and its objective.
+#[allow(clippy::too_many_arguments)]
+fn fit_replicate(p: &Problem, w: &Wrap, d: &Data, local: Local, x0: &[f64], lb: &[f64], ub: &[f64], o: &BootstrapOptions,
+                 rseed: u64) -> (LocalRun, f64) {
+    let mut starts: Vec<Vec<f64>> = vec![x0.to_vec()];
+    if let Some(g) = o.global {
+        // the global search, seeded with x0; its best point is polished locally (x0's own local run is kept too)
+        if let Ok(gr) = minimize(w, g, lb, ub, &[x0.to_vec()], rseed, &o.global_opts) {
+            if gr.f.is_finite() { starts.push(gr.x); }
+        }
+    }
+    if o.starts > 1 { starts.extend(latin_hypercube(o.starts - 1, lb, ub, rseed ^ 0x5bd1_e995)); }
+    let mut best: Option<(LocalRun, f64)> = None;
+    for x in &starts {
+        let t = run_local(w, local, x, lb, ub, &o.trf, &o.lbfgsb);
+        let f = run_value(p, d, local, &t);
+        let better = match &best {
+            None => true,
+            Some((bt, bf)) => {
+                let (ok, bok) = (ended_well(&t, f), ended_well(bt, *bf));
+                (ok && !bok) || (ok == bok && f < *bf) || (!bf.is_finite() && f.is_finite())
+            }
+        };
+        if better { best = Some((t, f)); }
+        if w.stop.load(Ordering::Relaxed) { break; }
+    }
+    best.expect("at least one start")
 }
 
 /// Refit p to other data (values and weights, as a bootstrap replicate has them) from theta with the local method:
@@ -202,15 +257,10 @@ pub fn bootstrap(p: &Problem, theta: &[f64], o: &BootstrapOptions, progress: Opt
                 },
             };
             let w = Wrap { p, d: &d, stop: &stop };
-            let t = run_local(&w, local, &x0, &lb, &ub, &o.trf, &o.lbfgsb);
-            // a failed replicate has no objective (NaN), except L-BFGS-B's, reported as it ends; least squares: nllh
-            // from the objective itself on the replicate's data
-            let nllh = match local {
-                Local::Lbfgsb => t.f,
-                _ if t.status == Status::Failed => f64::NAN,
-                Local::NelderMead => t.f,
-                Local::Trf | Local::Lm => p.evaluate_data(&t.x, false, false, Some(&d)).map_or(f64::NAN, |e| e.nllh),
-            };
+            // the replicate's own seed for its extra starts (drawn after its data, so the default single start
+            // leaves every replicate exactly as before)
+            let rseed = if o.starts > 1 || o.global.is_some() { r.next_u64() } else { 0 };
+            let (t, nllh) = fit_replicate(p, &w, &d, local, &x0, &lb, &ub, o, rseed);
             let rep = Replicate { x: t.x, nllh, status: t.status };
             if let Some(cb) = progress {
                 let mut g = done.lock().unwrap();

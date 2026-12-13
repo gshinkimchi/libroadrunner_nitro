@@ -534,6 +534,35 @@ pub unsafe extern "C" fn fitBootstrap(p: FitProblemHandle, theta_: *const f64, n
 }
 
 #[no_mangle]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn fitBootstrapEx(p: FitProblemHandle, theta_: *const f64, n: c_int, kind: *const c_char, replicates: c_int,
+                                        seed: c_int, level: f64, starts: c_int, globalMethod: *const c_char, population: c_int,
+                                        maxEvals: c_int, callback: FitProgressCallback, user: *mut c_void) -> FitBootstrapHandle {
+    run(null_mut(), || {
+        let q = prob(p)?.get()?;
+        let t = theta(q, theta_, n)?;
+        let k = if kind.is_null() { Kind::Parametric } else { Kind::parse(&st(kind)?)? };
+        if replicates < 0 || seed < 0 || starts < 0 || population < 0 || maxEvals < 0 {
+            return Err("replicates, seed, starts, population and maxEvals must be >= 0".into());
+        }
+        let global = if globalMethod.is_null() { None } else {
+            let m = st(globalMethod)?;
+            if m.is_empty() || m.eq_ignore_ascii_case("none") { None } else { Some(Global::parse(&m)?) }
+        };
+        let mut o = BootstrapOptions { kind: k, seed: seed as u64, level, starts: (starts as usize).max(1), global, ..Default::default() };
+        (o.global_opts.population, o.global_opts.max_evals) = (population as usize, maxEvals as usize);
+        if replicates > 0 { o.n = replicates as usize; }
+        let cb = callback.map(|f| Cb { f, user });
+        let progress = |done: usize, total: usize, best: f64| -> bool {
+            let c = cb.as_ref().unwrap();
+            unsafe { (c.f)(done as c_int, total as c_int, best, c.user) != 0 }
+        };
+        let r = bootstrap(q, &t, &o, cb.is_some().then_some(&progress as &(dyn Fn(usize, usize, f64) -> bool + Sync)))?;
+        Ok(boxed(r))
+    })
+}
+
+#[no_mangle]
 pub unsafe extern "C" fn fitGetBootstrapReplicates(h: FitBootstrapHandle) -> *mut RRDoubleMatrix {
     run(null_mut(), || {
         let r = boot(h)?;
@@ -710,17 +739,10 @@ struct SampleRes { s: Samples, o: SampleOptions, determined: Vec<bool> }
 unsafe fn sopts<'a>(h: FitSampleOptionsHandle) -> R<&'a mut SOpts> { (h as *mut SOpts).as_mut().ok_or_else(|| "NULL sample options handle".to_string()) }
 unsafe fn sres<'a>(h: FitSampleHandle) -> R<&'a SampleRes> { (h as *const SampleRes).as_ref().ok_or_else(|| "NULL sample result handle".to_string()) }
 
-/// The starting points a fit gives: its distinct optima within 10 log-likelihood units of the best, best first (as
-/// Python's Problem.sample).
+/// The starting point a fit gives: its best point, for every chain (as Python's Problem.sample).
 fn starts_of(r: &FitResult) -> R<Vec<Vec<f64>>> {
-    let ok: Vec<_> = r.starts.iter().filter(|s| s.nllh.is_finite()).collect();
-    let best = ok.first().ok_or_else(|| "the fit found no point to start from".to_string())?.nllh;
-    let mut pts: Vec<Vec<f64>> = vec![];
-    for s in ok {
-        if s.nllh > best + 10.0 { break; }
-        if pts.iter().all(|y| s.x.iter().zip(y).any(|(a, b)| (a - b).abs() > 1e-6)) { pts.push(s.x.clone()); }
-    }
-    Ok(pts)
+    let best = r.starts.iter().find(|s| s.nllh.is_finite()).ok_or_else(|| "the fit found no point to start from".to_string())?;
+    Ok(vec![best.x.clone()])
 }
 
 #[no_mangle]

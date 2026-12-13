@@ -313,6 +313,18 @@ C_DECL_SPEC FitBootstrapHandle rrcCallConv fitBootstrap(FitProblemHandle p, cons
                                                         int replicates, int seed, double level,
                                                         FitProgressCallback callback, void* user);
 
+/** As fitBootstrap, choosing how each replicate is fitted. starts: local fits per replicate, from theta and
+ *  starts - 1 Latin hypercube points within the bounds (1, or 0: theta only, as fitBootstrap). globalMethod: "pso",
+ *  "de" or "shade" for a global search of the box per replicate, seeded with theta, its best point then polished
+ *  (NULL or "": none); population and maxEvals as fitSetOption's (0: the method's defaults). The lowest objective of
+ *  a fit that ended at a minimum is kept. A single local fit from theta misses a replicate whose best point lies
+ *  elsewhere and loses fits that stall in flat valleys, both of which make the intervals too narrow; each option
+ *  costs about that many fits per replicate. */
+C_DECL_SPEC FitBootstrapHandle rrcCallConv fitBootstrapEx(FitProblemHandle p, const double* theta, int n, const char* kind,
+                                                          int replicates, int seed, double level, int starts,
+                                                          const char* globalMethod, int population, int maxEvals,
+                                                          FitProgressCallback callback, void* user);
+
 /** One row per replicate: objective on its data, status (as fitGetStatusMessage), then the estimate of every free
  *  parameter on its scale. */
 C_DECL_SPEC RRDoubleMatrixPtr rrcCallConv fitGetBootstrapReplicates(FitBootstrapHandle h);
@@ -407,7 +419,8 @@ C_DECL_SPEC RRDoubleMatrixPtr rrcCallConv fitLaplace(FitProblemHandle p, const d
 /** The Laplace covariance at theta: free parameters x free parameters, on the parameter scales. */
 C_DECL_SPEC RRDoubleMatrixPtr rrcCallConv fitLaplaceCovariance(FitProblemHandle p, const double* theta, int n);
 
-/** Sampling options with defaults: method "metropolis", n 10 000 (NUTS 1000), 4 chains, 6 temperatures,
+/** Sampling options with defaults: method "metropolis", n 10 000 (NUTS 1000), 4 chains, 1 temperature (no
+ *  tempering),
  *  max_temperature 1000, burn-in found automatically, thin 1, seed 0, threads 0 (all cores), level 0.95, equal-tailed
  *  intervals, NUTS warmup 1000, max_depth 10, target_accept 0.8, Laplace-shaped start on, no starting points (fit
  *  first). */
@@ -416,8 +429,9 @@ C_DECL_SPEC FitSampleOptionsHandle rrcCallConv fitCreateSampleOptions(void);
 /** Set a sampling option by name:
  *  - "n": iterations per chain (NUTS: recorded draws after the warm-up);
  *  - "chains": independent chains (at least 2 for R-hat);
- *  - "temperatures": Metropolis, chains per parallel-tempering ladder (1: no tempering); "max_temperature": the
- *    hottest (> 1);
+ *  - "temperatures": Metropolis, chains per parallel-tempering ladder (1, the default: plain adaptive Metropolis;
+ *    more, e.g. 6: tempering, for separate regions of good fits, at that many times the cost); "max_temperature":
+ *    the hottest (> 1);
  *  - "burn_in": iterations dropped from the start of each chain (-1, the default: the later of Geweke's test and
  *    the iteration by which every chain's log posterior has reached the median of the chains' second halves);
  *  - "thin": keep every thin-th iteration; "seed"; "threads" (0: all cores);
@@ -437,8 +451,7 @@ C_DECL_SPEC bool rrcCallConv fitSetSampleMethod(FitSampleOptionsHandle o, const 
  *  over the chains. nStarts = 0 clears them. */
 C_DECL_SPEC bool rrcCallConv fitSetSampleStarts(FitSampleOptionsHandle o, const double* thetas, int nStarts, int n);
 
-/** Starting points from a fit: its distinct optima within 10 log-likelihood units of the best, best first (as
- *  Python's Problem.sample), so separate regions of good fits each get chains from the first step. */
+/** Starting point from a fit: its best point, for every chain (as Python's Problem.sample). */
 C_DECL_SPEC bool rrcCallConv fitSetSampleStartsFromFit(FitSampleOptionsHandle o, FitResultHandle r);
 
 /** Free sampling options. */
