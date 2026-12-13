@@ -424,7 +424,7 @@ print(q.fit(n_starts=5, seed=1).best_linear)
 
 Samples of the posterior, the parameter values in proportion to how well they fit the data (and the priors), give
 credible intervals, the correlations between parameters, and any quantity computed from them. A multistart fit
-runs first and the chains start at its optima, so the sampler does not have to search for the region of good fits
+runs first and every chain starts at its best point, so the sampler does not have to search for the region of good fits
 (a sampler started at random can spend days on that). `ModelFit.sample` starts from that fit; the measurement error
 is sampled too when it was estimated.
 
