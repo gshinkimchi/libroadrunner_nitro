@@ -165,7 +165,7 @@ def test_modelfitter_sample_step():
         f.plot_posterior()
     with pytest.raises(ValueError, match='sample first'):
         f.plot_posterior_bands()
-    s = f.sample(n=2000, seed=1)
+    s = f.sample(n=6000, seed=1)  # plain adaptive Metropolis (the default): 2000 left sigma's R-hat at 1.011
     assert s.ids == ['k1', 'k2', 'sigma'] and not s.flagged
     assert s.median_linear[0] == pytest.approx(r.values['k1'], rel=0.05)
     f.plot_posterior()
