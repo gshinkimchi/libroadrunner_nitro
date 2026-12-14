@@ -799,7 +799,9 @@ model than on how well its data determine it: Boehm, 7 of its 9 parameters deter
 iterations (9 s); Rahman, 1 of 9 determined, needed 660\,000 (20 minutes); Salazar-Cavazos, 3 of 6 and slow to
 simulate, 510\,000 (2 hours 40 minutes); Sneyd, 10 of 15 determined, 5.8 million (2 hours 17 minutes, against
 2.9 minutes for its profiles). On two medium problems, Oliveira (12 parameters) and Okuonghae (16), Metropolis had not
-converged after 9 million iterations (about an hour each), and was still running when this was written.
+converged after 150 million iterations per chain (15 hours each, the first on Theo, the second on TyComputer, a
+similar computer); Oliveira's largest R-hat came down to 1.07 only after 224 million (22 hours), with 7 of its 12
+parameters still short of the convergence rule. Their profiles took minutes.
 
 \paragraph{One problem left out.} Crauste et al.\ (2017, 12 parameters) is not in the tables. Its 50-start fit stopped
 at an objective of 269.39, far above the 190.96 of the published parameters; and its model cannot be simulated, by
@@ -893,6 +895,27 @@ proposals were still growing after a million iterations, giving intervals about 
 (section~\ref{sec:samplevalid}). Profiles and the bootstrap have few such settings, give the same result every time,
 and fail visibly: a profile that does not close, bootstrap fits that do not converge.
 
+\paragraph{Is it the sampler?} To check that Oliveira's slow convergence was not a fault of this library, the same
+posterior was sampled with pyPESTO's adaptive Metropolis and libroadrunner, which share none of its code: four chains
+from the best fit, without tempering, and the same convergence rule and diagnostics, computed on the second half of
+each chain. The two give the same objective (7904.97 here, 7905.10 with libroadrunner; 9\,623\,399 and
+9\,623\,475 at the published parameters). pyPESTO's sample looked the better one at first: after 6 million iterations
+per chain its largest R-hat was 1.08, against 1.30 for this library's at the same length, computed the same way.
+It did not last. After 33
+million iterations (14 hours) pyPESTO's largest R-hat was 1.62. At 6 million its chains had agreed because none had
+yet reached the long tails of the initial concentrations, which this library's chains had (the lower end of the
+symptomatic initial concentration: $10^{-11.3}$ here, $10^{-7.8}$ in pyPESTO's sample); when pyPESTO's chains reached
+them, they disagreed. The difficulty is the posterior, not the code, and a low R-hat early in a run is no proof of
+convergence: the chains can agree because they have all missed the same region.
+
+\paragraph{If a sample is needed.} Plan for the cost. Metropolis scales badly as models grow: each chain moves one
+step at a time, and the number of steps it needs to cross a posterior with long, narrow valleys and undetermined
+directions grows quickly with the number of parameters. For a model of more than about ten parameters, run on a
+cluster with 40 to 60 cores, more for larger models, with one chain per core. More cores do not make a chain faster;
+they make more chains, whose effective samples add up, so the effective sample size grows in proportion to the
+cores while each chain settles in its own time. Expect hours to days. Start the chains at the best fit, check R-hat
+and the effective sample sizes as the run goes, and treat an early low R-hat with suspicion.
+
 \paragraph{Prior information does not need a sampler.} A rate constant measured independently, say $0.10 \pm 0.03$,
 enters a fit as a prior, which acts as one more data point (section~\ref{sec:priors}); the profiles then give
 intervals that include it. Where the data determine the parameter, a sample gives the same interval. Where they do
@@ -902,8 +925,8 @@ not, a sample mostly shows the shape of the prior, which was known before.
 sampling adds nothing that profiles and the bootstrap do not give, and it costs far more; where the data leave
 parameters undetermined, its intervals depend on the bounds chosen for them. Prediction bands come
 from the linear (Fisher) approximation or from a bootstrap ensemble (section~\ref{sec:bands}), whose parameter sets
-are each a complete fit to the data. Sampling remains available, for a reader who wants a posterior for its own
-sake.
+are each a complete fit to the data. Use profile likelihood or the bootstrap. Sampling scales badly as models grow,
+and remains available for a reader who wants a posterior for its own sake, on a cluster for any but small models.
 
 \paragraph{Costs at a glance.}
 

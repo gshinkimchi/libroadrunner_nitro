@@ -1,0 +1,76 @@
+using C:\Users\hsaur\nitro_cb61718\roadrunner_nitro\__init__.py
+21:08:05 120,000 of 6,000,000 iterations, acceptance 0.217
+21:09:05 225,528 of 6,000,000 iterations, acceptance 0.218
+21:10:06 331,269 of 6,000,000 iterations, acceptance 0.218
+21:11:08 433,462 of 6,000,000 iterations, acceptance 0.218
+21:12:09 534,587 of 6,000,000 iterations, acceptance 0.218
+21:13:10 641,327 of 6,000,000 iterations, acceptance 0.218
+21:14:12 747,609 of 6,000,000 iterations, acceptance 0.220
+21:15:14 853,835 of 6,000,000 iterations, acceptance 0.219
+21:16:15 958,273 of 6,000,000 iterations, acceptance 0.220
+21:17:16 1,060,982 of 6,000,000 iterations, acceptance 0.219
+21:18:16 1,163,597 of 6,000,000 iterations, acceptance 0.219
+21:19:18 1,266,571 of 6,000,000 iterations, acceptance 0.217
+21:20:20 1,370,543 of 6,000,000 iterations, acceptance 0.217
+21:21:20 1,473,122 of 6,000,000 iterations, acceptance 0.217
+21:22:21 1,570,001 of 6,000,000 iterations, acceptance 0.219
+21:23:23 1,673,363 of 6,000,000 iterations, acceptance 0.221
+21:24:24 1,776,989 of 6,000,000 iterations, acceptance 0.220
+21:25:26 1,880,406 of 6,000,000 iterations, acceptance 0.220
+21:26:27 1,983,362 of 6,000,000 iterations, acceptance 0.220
+21:27:29 2,087,087 of 6,000,000 iterations, acceptance 0.219
+21:28:30 2,189,971 of 6,000,000 iterations, acceptance 0.219
+21:29:32 2,293,297 of 6,000,000 iterations, acceptance 0.218
+21:30:33 2,397,756 of 6,000,000 iterations, acceptance 0.218
+21:31:34 2,500,862 of 6,000,000 iterations, acceptance 0.218
+21:32:36 2,603,950 of 6,000,000 iterations, acceptance 0.219
+21:33:36 2,706,662 of 6,000,000 iterations, acceptance 0.219
+21:34:36 2,806,580 of 6,000,000 iterations, acceptance 0.220
+21:35:38 2,909,958 of 6,000,000 iterations, acceptance 0.220
+21:36:38 3,010,107 of 6,000,000 iterations, acceptance 0.220
+21:37:40 3,113,290 of 6,000,000 iterations, acceptance 0.220
+21:38:42 3,216,823 of 6,000,000 iterations, acceptance 0.221
+21:39:43 3,320,510 of 6,000,000 iterations, acceptance 0.221
+21:40:44 3,423,393 of 6,000,000 iterations, acceptance 0.221
+21:41:45 3,527,092 of 6,000,000 iterations, acceptance 0.221
+21:42:47 3,623,638 of 6,000,000 iterations, acceptance 0.221
+21:43:48 3,726,760 of 6,000,000 iterations, acceptance 0.221
+21:44:49 3,831,352 of 6,000,000 iterations, acceptance 0.221
+21:45:50 3,934,059 of 6,000,000 iterations, acceptance 0.221
+21:46:51 4,036,948 of 6,000,000 iterations, acceptance 0.221
+21:47:52 4,140,000 of 6,000,000 iterations, acceptance 0.222
+21:48:53 4,243,788 of 6,000,000 iterations, acceptance 0.221
+21:49:55 4,346,861 of 6,000,000 iterations, acceptance 0.220
+21:50:57 4,449,978 of 6,000,000 iterations, acceptance 0.220
+21:51:59 4,553,557 of 6,000,000 iterations, acceptance 0.220
+21:53:01 4,653,501 of 6,000,000 iterations, acceptance 0.220
+21:54:02 4,756,659 of 6,000,000 iterations, acceptance 0.220
+21:55:04 4,860,000 of 6,000,000 iterations, acceptance 0.219
+21:56:05 4,963,944 of 6,000,000 iterations, acceptance 0.220
+21:57:07 5,066,812 of 6,000,000 iterations, acceptance 0.220
+21:58:07 5,170,323 of 6,000,000 iterations, acceptance 0.220
+21:59:08 5,274,294 of 6,000,000 iterations, acceptance 0.221
+22:00:09 5,377,492 of 6,000,000 iterations, acceptance 0.220
+22:01:10 5,480,187 of 6,000,000 iterations, acceptance 0.220
+22:02:12 5,583,334 of 6,000,000 iterations, acceptance 0.220
+22:03:12 5,680,410 of 6,000,000 iterations, acceptance 0.221
+22:04:14 5,783,408 of 6,000,000 iterations, acceptance 0.221
+22:05:16 5,886,721 of 6,000,000 iterations, acceptance 0.221
+22:06:16 5,987,115 of 6,000,000 iterations, acceptance 0.221
+3640 s; iterations 6,000,000, stored draws per chain 750,000 (thin 8), burn-in 112500 stored draws, burn_in_failed False
+engine: max R-hat 1.1543, min bulk ESS 18, min tail ESS 32, flagged 12
+second half: max R-hat 1.3005, min bulk ESS 11, min tail ESS 14, flagged 12
+parameter                        R-hat eng R-hat 2nd   ours 2.5/50/97.5 (2nd half)        pyPESTO 2.5/50/97.5
+beta_0                              1.1296    1.1504     -0.1077  -0.03281   0.02427      -0.1054  -0.07328  -0.02564
+beta_1                              1.1230    1.1436     -0.2948   -0.2197    -0.162      -0.2932   -0.2613   -0.2141
+beta_2                              1.0316    1.0707      -7.749    -3.872   0.01858       -7.735    -3.865   0.02948
+t_1                                 1.0315    1.0578       1.466     1.469     1.473        1.467     1.469     1.472
+t_2                                 1.0431    1.0685       1.623     1.893     2.255        1.619     1.946     2.259
+delta_                              1.1232    1.1432     -0.3264   -0.2376   -0.1305       -0.246   -0.1774   -0.1328
+h_hosp_rate                         1.0638    1.1261     -0.6565   -0.6488    -0.637      -0.6573   -0.6511   -0.6433
+gamma_h                             1.0284    1.0463     -0.7088   -0.6194   -0.6027      -0.6545   -0.6156   -0.6027
+gamma_u                             1.0213    1.0224     -0.5452   -0.4898   -0.4776      -0.5166   -0.4874   -0.4776
+exposed_init_concentration          1.1543    1.3005      -11.84    -8.615    -6.771       -11.87    -10.11    -8.311
+asymptomatic_init_concentration     1.0822    1.0658      -6.104    -6.031    -5.973       -6.084    -6.051    -6.019
+symptomatic_init_concentration      1.1024    1.1392       -11.3    -7.799    -7.179       -7.785    -7.458     -7.26
+done
