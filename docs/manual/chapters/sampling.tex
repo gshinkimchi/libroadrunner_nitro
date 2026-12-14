@@ -220,7 +220,7 @@ less. Two numbers per parameter say how much information the run holds, followin
 
 Parameters with R-hat above 1.01 or either ESS below 100 per chain are listed in \code{s.flagged} and marked in the
 printout. \textbf{Do not use the summary of a flagged parameter.} The remedies, in order: continue the run
-(section~\ref{sec:continue}); try NUTS (section~\ref{sec:nuts}); look at the trace and the profile, since a
+(section~\ref{sec:continue}); look at the trace and the profile, since a
 parameter that cannot be estimated from the data may never converge in a reasonable time (section~\ref{sec:sloppy}).
 
 \paragraph{Burn-in.} The first part of each chain, before it settled, is dropped. By default the point is the later
@@ -395,6 +395,17 @@ tens of millions of iterations in the work behind section~\ref{sec:samplewhich} 
 
 \subsection{NUTS}
 \label{sec:nuts}
+
+\paragraph{Experimental: not recommended.} NUTS is in the library as an experimental option, kept because it served as
+an independent check of the Metropolis sampler (section~\ref{sec:samplevalid}). Do not use it to obtain results. Its
+strength, long trajectories that follow the exact gradient, turns into its weakness on the ODE models of systems
+biology. A stiff model, or a posterior that is long, narrow and curved, forces a small step size, so each trajectory
+needs many steps; every step needs a gradient, and every gradient a solve of the model's sensitivity equations. On
+the Fujita problem below (19 parameters), every trajectory ran to the limit of 1024 steps, and after 18.8 hours and
+8.1 million gradients the run had still not converged. On other problems of the collection, runs slowed almost to a
+stop for long periods when the trajectories entered stiff regions. Use profiles and the bootstrap
+(section~\ref{sec:samplewhich}); if a sample is needed, adaptive Metropolis, which has a fixed cost per iteration and
+reports its progress steadily.
 
 \code{method='nuts'}, the No-U-Turn sampler \citep{hoffman2014}, the default sampler of Stan. Instead of a random
 step it follows a trajectory: the parameters are treated as the position of a particle moving on the surface
@@ -684,7 +695,9 @@ What helps:
         or reparameterise (estimate a ratio that can be estimated instead of its two parts).
   \item \textbf{Priors.} An informative prior on a parameter that cannot be estimated from the data closes the posterior along
         that direction; the posterior is then honestly the prior there, and the chains converge.
-  \item \textbf{NUTS.} On a long curved region of good fits, NUTS moves much further per draw than a random walk.
+  \item \textbf{Not NUTS.} On a long curved region of good fits NUTS moves further per draw than a random walk, but
+        here each draw cost about a thousand gradient evaluations, and 18.8 hours did not reach convergence. It is no
+        way out of a posterior the data do not determine (section~\ref{sec:nuts}).
 \end{itemize}
 
 \section{Continuing, stopping and saving a run}
@@ -939,7 +952,8 @@ Laplace & seconds & a first look at the joint uncertainty; lists poorly determin
   for skewed or curved posteriors \\
 Metropolis & minutes to hours & posterior samples when the question needs them (above); tempering for several
   separate regions of good fits \\
-NUTS & minutes to hours & one region, long, curved or strongly correlated; problems with many parameters \\
+NUTS & hours to days & experimental, not recommended: slow on stiff models and long, curved posteriors, and can
+  stall without warning (section~\ref{sec:nuts}) \\
 Profiles & seconds to minutes & the first choice: confidence intervals, and which parameters can be estimated
   from the data (section~\ref{sec:intervals}) \\
 Bootstrap & minutes & a check of the profile intervals; prediction bands (section~\ref{sec:intervals}) \\
