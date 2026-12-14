@@ -836,18 +836,49 @@ instead of being reported as converged.)
         replicates stay close to the fit, as Liu's \code{beta} did. Where replicates are really lost (fits that could
         not be evaluated or ran out of evaluations: 362 of 1000 on Oliveira's model), the ones lost are those the data constrain least,
         and the intervals narrow further; several starts per replicate (\code{n\_starts}) guard against that.
-  \item \textbf{The bootstrap keeping bad fits.} Oliveira's model (12 parameters) shows the other side. With one
-        start per replicate 362 of the 1000 replicates were lost, and every survivor returned the same
-        \code{beta\_2}, an interval of zero width for a parameter whose profile is open on both sides. With five
-        starts (20.5 minutes against 3.6) none was lost, but 208 replicates ended in a second valley, with \code{t\_1}
-        near 18 instead of 29.5, and these are poor fits: on its own data set each of them scored an objective of 633
-        or more, against at most 181 for the other 792, with nothing between. Counted in, they stretch the intervals
-        of \code{t\_1} to 18 -- 29.8 and of the initial asymptomatic concentration to $4\times10^{-8}$ --
-        $4\times10^{-3}$; left out, the intervals are 29.2 -- 29.8 and $1.5\times10^{-8}$ -- $2.2\times10^{-6}$,
-        close to the profiles (29.2 -- 29.7 and $2.9\times10^{-7}$ -- $1.9\times10^{-6}$), and \code{beta\_2}
-        spreads from $3\times10^{-8}$ to 0.55, as its open profile says it should. A replicate counts when its fit
-        stops at a minimum, and these did; nothing checks that it is a good one. Look at the replicates'
-        objective values before trusting a bootstrap: a separate group far above the rest is a group of failed fits.
+  \item \textbf{How each replicate is fitted matters.} Oliveira's model (12 parameters, 120 measurements) took four
+        bootstraps of 1000 replicates to get right, and each step changed the intervals:
+        \begin{center}
+        \small
+        \begin{tabular}{lrrll}
+        \toprule
+        Replicate fits & Time & Used & \code{t\_1} & \code{beta\_2} \\
+        \midrule
+        one start & 3.6 min & 638 & 29.2 -- 29.8 & $6.6\times10^{-5}$ (all the same) \\
+        five starts, any that stopped at a minimum & 20.5 min & 1000 & 18 -- 29.8 & $1.3\times10^{-8}$ -- 1.17 \\
+        five starts, lowest objective & 17.2 min & 740 & 29.2 -- 29.8 & $4.3\times10^{-8}$ -- 0.49 \\
+        \quad and runs out of evaluations continued & 19.1 min & 1000 & 29.2 -- 29.8 & $3.9\times10^{-8}$ -- 0.36 \\
+        one start, runs out of evaluations continued & 5.0 min & 1000 & 29.2 -- 29.8 & $2.5\times10^{-5}$ -- $1.3\times10^{-4}$ \\
+        \midrule
+        profile & & & 29.2 -- 29.7 & open on both sides \\
+        \bottomrule
+        \end{tabular}
+        \end{center}
+        With one start, 362 replicates were lost, and every survivor returned the same \code{beta\_2}: an interval of
+        zero width for a parameter the data do not determine. Five starts, keeping any start whose fit stopped at a
+        minimum, lost none, but 208 replicates ended in a second valley (\code{t\_1} near 18) and were poor fits: on
+        its own data set each scored an objective of 633 or more, against at most 181 for the other 792. They came
+        from starts spread over the bounds that stopped normally in that valley, preferred to the run from the fit,
+        which had come closer but run out of evaluations. The library now keeps the lowest objective, and checks every
+        replicate against the fit's own parameters on the replicate's data: the replicate's fit starts there, so it
+        must end at or below that value, and one that ends above it is in a poorer valley and is left out. With that,
+        no replicate was in the second valley, but 260 had run out of evaluations; continued from where they stopped
+        (up to three times), all 1000 were used. Continuation alone, with one start, also keeps all 1000, but
+        \code{beta\_2} stays near the fit: refitted from there, nothing moves it along a direction the data do not
+        determine. Only starts spread over the bounds find the spread its open profile implies. To see whether those fits were failing, 100 of the replicate data
+        sets were also fitted with pyPESTO and libroadrunner (scipy's L-BFGS-B, finite-difference gradients), each
+        from the fit: the two codes give the same objective at the fit's parameters, and ours ended lower on 98 of the
+        100 (by 1.4 in the median), including the 36 on which it had run out of evaluations. pyPESTO's default
+        stopping rule is loose, so it declares convergence earlier; ours is strict, and in Oliveira's long, flat
+        valleys a fit can use up its evaluations still descending. Those fits are good, and leaving them out narrows
+        the intervals.
+
+        Oliveira's intervals answer the question of this section, which method to use, and not the question of how
+        well the data determine its parameters. Its noise parameters are fixed at 1 in the problem's files, while the
+        objective at the best fit, 7905 over 120 measurements, puts the typical misfit near 11 of those units. The
+        noise is stated about eleven times too small, or the model cannot follow the data that closely, and either
+        way every interval above, from all three methods, is too narrow. Estimate the noise with the parameters
+        (section~\ref{sec:sigma}) before reading such intervals as uncertainties.
 \end{enumerate}
 The profile interval is the one with a meaning that does not depend on the bounds: the values the data do not rule
 out (section~\ref{sec:stderr}). Where the methods disagree, it is the one to report, with its open sides, and the
