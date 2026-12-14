@@ -407,6 +407,38 @@ stop for long periods when the trajectories entered stiff regions. Use profiles 
 (section~\ref{sec:samplewhich}); if a sample is needed, adaptive Metropolis, which has a fixed cost per iteration and
 reports its progress steadily.
 
+\paragraph{The evidence.} Four problems of the PEtab collection, NUTS beside adaptive Metropolis (Theo, 12 threads;
+\code{benchmarks/results}). The projected times are to an effective sample size of 400 for every parameter, from
+the short runs, and are lower bounds.
+\begin{center}
+\small
+\begin{tabularx}{\textwidth}{lrYY}
+\toprule
+Problem & Parameters & NUTS & Adaptive Metropolis \\
+\midrule
+Boehm & 9 & 4 chains $\times$ (1000 warm-up + 10\,000 draws), 936 s; converged & 4 $\times$ 200\,000 iterations,
+  85 s; converged, the same posterior \\
+Armistead & 14 & 300 draws per chain, 546 s; R-hat 1.26, all 14 flagged, 175 divergences; projected at least
+  2.9 hours & 20\,000 iterations, 19 s; R-hat 1.35; projected at least 7 minutes \\
+Fujita & 19 & 1000 + 2000 draws, 18.8 hours, 8.1 million gradients; not converged (R-hat up to 1.375), every
+  trajectory at the limit of 1024 steps & 200\,000 iterations, 30 minutes; not converged \\
+Bachmann & 113 & warm-up: 48 iterations in 36 minutes (45 s each); stopped & 20\,000 iterations, 20 minutes;
+  projected at least 12.7 hours \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\paragraph{Why it loses here.} NUTS's reputation comes from statistical models whose gradient, computed by automatic
+differentiation, costs a small multiple of the objective whatever the number of parameters. For an ODE model the
+gradient comes from the sensitivity equations, one set for each parameter, so its cost grows with the parameters: 6
+objective evaluations' worth on Armistead (14 parameters), 77 on Bachmann (113). NUTS does get far more from each
+draw, about 40 times the effective samples per draw on Armistead, but each draw needs a whole trajectory of
+gradients, and there it cost about 1000 times a Metropolis iteration; it came out slower, and the gap widens with the
+model. Divergences (175 on Armistead) and trajectories at their length limit (Fujita) are the sampler reporting
+regions it cannot cross with its step size. The one problem it handled, Boehm, is small and well determined, and
+there Metropolis reached the same answer in a ninth of the time (NUTS's run gave far more effective samples than
+needed, at least 14\,135 per parameter, but a shorter run would still have cost more per draw).
+
 \code{method='nuts'}, the No-U-Turn sampler \citep{hoffman2014}, the default sampler of Stan. Instead of a random
 step it follows a trajectory: the parameters are treated as the position of a particle moving on the surface
 $-\log p(\theta)$, given a random momentum, and moved by many small steps along the exact gradient (Hamiltonian
