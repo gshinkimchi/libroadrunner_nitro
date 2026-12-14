@@ -167,6 +167,7 @@ fn ended_well(t: &LocalRun, f: f64) -> bool { !matches!(t.status, Status::Failed
 /// run with the lowest objective (of two within 1e-9 of each other, the one that ended at a minimum), and its
 /// objective. The lowest wins even when its run ran out of evaluations: preferring any run that ended at a minimum
 /// kept poor minima found from far starts over a run from x0 that was near the right one (Oliveira: 208 of 1000).
+/// A best run that ran out of evaluations is then continued from its end point (CONTINUATIONS).
 #[allow(clippy::too_many_arguments)]
 fn fit_replicate(p: &Problem, w: &Wrap, d: &Data, local: Local, x0: &[f64], lb: &[f64], ub: &[f64], o: &BootstrapOptions,
                  rseed: u64) -> (LocalRun, f64) {
@@ -192,8 +193,22 @@ fn fit_replicate(p: &Problem, w: &Wrap, d: &Data, local: Local, x0: &[f64], lb: 
         if better { best = Some((t, f)); }
         if w.stop.load(Ordering::Relaxed) { break; }
     }
-    best.expect("at least one start")
+    // the best run ran out of evaluations: continue it from where it stopped with a fresh budget, up to
+    // CONTINUATIONS times (Oliveira, 5 starts: 260 of 1000 replicates stopped so, most of them below theta's
+    // objective and still descending)
+    let (mut bt, mut bf) = best.expect("at least one start");
+    for _ in 0..CONTINUATIONS {
+        if bt.status != Status::MaxEval || w.stop.load(Ordering::Relaxed) { break; }
+        let t = run_local(w, local, &bt.x, lb, ub, &o.trf, &o.lbfgsb);
+        let f = run_value(p, d, local, &t);
+        if !(f.is_finite() && (f <= bf || !bf.is_finite())) { break; }
+        (bt, bf) = (t, f);
+    }
+    (bt, bf)
 }
+
+/// How many times a replicate's best run that ran out of evaluations is continued from where it stopped.
+const CONTINUATIONS: usize = 3;
 
 /// Refit p to other data (values and weights, as a bootstrap replicate has them) from theta with the local method:
 /// the end point and its objective on that data (NaN if the refit failed). For callers that resample the data
