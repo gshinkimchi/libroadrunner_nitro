@@ -52,10 +52,11 @@ def hms(s):
 class Progress:
     """A progress callback for fit, profile, bootstrap and sample: logs `what: done of total, elapsed, about X left`
     at most every PROGRESS_EVERY seconds, plus the third value it is given (best objective, or acceptance). Returns
-    False: it never stops the run."""
+    True (stop) only once `deadline` (a time.time() value) has passed: the Metropolis time limit, enforced inside a
+    chunk (checking it only between chunks let Oliveira's growing chunks run 7 hours past 36 h)."""
 
-    def __init__(self, what, extra=''):
-        self.what, self.extra, self.t0, self.last = what, extra, time.time(), time.time()
+    def __init__(self, what, extra='', deadline=None):
+        self.what, self.extra, self.t0, self.last, self.deadline = what, extra, time.time(), time.time(), deadline
 
     def __call__(self, done, total, third=None):
         now = time.time()
@@ -65,6 +66,9 @@ class Progress:
             left = f', about {hms(el / done * (total - done))} left' if done and total and done < total else ''
             more = f', {self.extra} {third:.6g}' if self.extra and third is not None else ''
             log(f'    {self.what}: {done} of {total}, {hms(el)} elapsed{left}{more}')
+        if self.deadline is not None and now >= self.deadline:
+            log(f'    {self.what}: time limit reached, stopping')
+            return True
         return False
 
 
@@ -129,8 +133,9 @@ def run(path, name, threads, res, out):
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
         log(f'  metropolis: chunks of {CHUNK} iterations until converged (at most {MCMC_LIMIT_S / 3600:.0f} h)')
+        deadline = t + MCMC_LIMIT_S
         s = p.sample(n=CHUNK, chains=4, temperatures=1, start=[list(f.best)], seed=1, threads=threads,
-                     callback=Progress('metropolis, first chunk, iterations', 'acceptance'))
+                     callback=Progress('metropolis, first chunk, iterations', 'acceptance', deadline))
         chunks = [dict(iterations=s.iterations, seconds=time.time() - t, max_rhat=float(np.nanmax(s.rhat)),
                        min_ess=float(np.min(s.ess_bulk)), flagged=len(s.flagged), burn_in=s.burn_in)]
         log(f'  metropolis {s.iterations} iterations, {chunks[-1]["seconds"]:.0f} s: max R-hat {chunks[-1]["max_rhat"]:.4f}, '
@@ -140,7 +145,7 @@ def run(path, name, threads, res, out):
             # with fixed chunks of 10 000 that bookkeeping came to dominate long runs (5 min per chunk at 2.7 million
             # iterations); growing chunks do it a few dozen times in all, for at most 50% overshoot of convergence
             nxt = max(CHUNK, s.iterations // 2)
-            s = s.continue_(nxt, callback=Progress(f'metropolis, chunk {len(chunks) + 1} ({nxt} iterations)', 'acceptance'))
+            s = s.continue_(nxt, callback=Progress(f'metropolis, chunk {len(chunks) + 1} ({nxt} iterations)', 'acceptance', deadline))
             chunks.append(dict(iterations=s.iterations, seconds=time.time() - t, max_rhat=float(np.nanmax(s.rhat)),
                                min_ess=float(np.min(s.ess_bulk)), flagged=len(s.flagged), burn_in=s.burn_in))
             if True:  # after every chunk: iterations, R-hat, ESS
