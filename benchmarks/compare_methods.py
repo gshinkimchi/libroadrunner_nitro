@@ -179,7 +179,7 @@ def run(path, name, threads, res, out):
     row['metropolis'] = dict(seconds=time.time() - t, converged=converged, iterations=s.iterations, burn_in=s.burn_in,
                              evaluations=s.evaluations, max_rhat=float(np.nanmax(s.rhat)),
                              ess_bulk=[float(v) for v in s.ess_bulk], ess_tail=[float(v) for v in s.ess_tail],
-                             flagged=[s.ids[k] for k in s.flagged], acceptance=float(np.mean(s.acceptance)),
+                             flagged=list(s.flagged), acceptance=float(np.mean(s.acceptance)),
                              intervals=[[float(lo), float(hi)] for lo, hi in zip(s.lower, s.upper)],
                              intervals_linear=[[float(lo), float(hi)] for lo, hi in zip(s.lower_linear, s.upper_linear)],
                              chunks=chunks)

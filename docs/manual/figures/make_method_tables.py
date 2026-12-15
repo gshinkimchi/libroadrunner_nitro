@@ -89,11 +89,13 @@ def main():
                   f"{r['n_meas']} measurements}} \\\\", r'\midrule',
                   r'Parameter & Profile & Bootstrap & Metropolis \\', r'\midrule']
         for k, i in enumerate(r['ids']):
-            p, b, mm = (r['profiles']['intervals_linear'][k], r['bootstrap']['intervals_linear'][k],
-                        r['metropolis']['intervals_linear'][k])
+            p, b = r['profiles']['intervals_linear'][k], r['bootstrap']['intervals_linear'][k]
+            # a run whose final summary was lost (the script's crash of 2026-12-15) has no Metropolis intervals
+            mm = r['metropolis'].get('intervals_linear')
+            mcell = f"{num(mm[k][0])} -- {num(mm[k][1])}" if mm else 'lost'
             dag = '' if r['profiles']['identifiable'][k] else r' $^\dagger$'
             lines.append(f"\\code{{{tex(i)}}}{dag} & {num(p[0])} -- {num(p[1])} & {num(b[0])} -- {num(b[1])} & "
-                         f"{num(mm[0])} -- {num(mm[1])} \\\\")
+                         f"{mcell} \\\\")
         lines += [r'\bottomrule', r'\end{tabular}'] + (['}'] if wide else []) + [r'\end{center}', '']
     with open(OUT, 'w', encoding='utf-8', newline='\n') as fh:
         fh.write('\n'.join(lines))
