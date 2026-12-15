@@ -34,6 +34,27 @@ import numpy as np
 
 CHUNK = 10_000
 MCMC_LIMIT_S = 36 * 3600.0
+LIMIT_FILE = 'limit_hours.txt'
+_last_limit = [None]
+_limit_cache = [0.0, None]  # (when read, seconds): the file is read at most every 30 s
+
+
+def mcmc_limit_s(out):
+    """The Metropolis time limit, in seconds: the hours written in limit_hours.txt beside the results file (--out)
+    if there is one, else MCMC_LIMIT_S. Read again at every check, so the limit of a running job can be raised or
+    lowered by editing that file (read at most every 30 s; it takes effect within a minute, even within a chunk)."""
+    if _limit_cache[1] is not None and time.time() - _limit_cache[0] < 30.0:
+        return _limit_cache[1]
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(out)), LIMIT_FILE)) as fh:
+            lim = float(fh.read().split()[0]) * 3600.0
+    except (OSError, ValueError, IndexError):
+        lim = MCMC_LIMIT_S
+    if _last_limit[0] is not None and lim != _last_limit[0]:
+        log(f'    time limit now {lim / 3600:g} h (from {LIMIT_FILE})')
+    _last_limit[0] = lim
+    _limit_cache[0], _limit_cache[1] = time.time(), lim
+    return lim
 T0 = time.time()
 
 
@@ -52,7 +73,7 @@ def hms(s):
 class Progress:
     """A progress callback for fit, profile, bootstrap and sample: logs `what: done of total, elapsed, about X left`
     at most every PROGRESS_EVERY seconds, plus the third value it is given (best objective, or acceptance). Returns
-    True (stop) only once `deadline` (a time.time() value) has passed: the Metropolis time limit, enforced inside a
+    True (stop) only once `deadline()` (a time.time() value, asked at each check) has passed: the Metropolis time limit, enforced inside a
     chunk (checking it only between chunks let Oliveira's growing chunks run 7 hours past 36 h)."""
 
     def __init__(self, what, extra='', deadline=None):
@@ -66,7 +87,7 @@ class Progress:
             left = f', about {hms(el / done * (total - done))} left' if done and total and done < total else ''
             more = f', {self.extra} {third:.6g}' if self.extra and third is not None else ''
             log(f'    {self.what}: {done} of {total}, {hms(el)} elapsed{left}{more}')
-        if self.deadline is not None and now >= self.deadline:
+        if self.deadline is not None and now >= self.deadline():
             log(f'    {self.what}: time limit reached, stopping')
             return True
         return False
@@ -132,15 +153,16 @@ def run(path, name, threads, res, out):
     t = time.time()
     with warnings.catch_warnings():
         warnings.simplefilter('ignore')
-        log(f'  metropolis: chunks of {CHUNK} iterations until converged (at most {MCMC_LIMIT_S / 3600:.0f} h)')
-        deadline = t + MCMC_LIMIT_S
+        log(f'  metropolis: chunks of {CHUNK} iterations until converged (at most {mcmc_limit_s(out) / 3600:g} h; '
+            f'{LIMIT_FILE} beside the results changes that during the run)')
+        deadline = lambda: t + mcmc_limit_s(out)  # noqa: E731 - read again at every check
         s = p.sample(n=CHUNK, chains=4, temperatures=1, start=[list(f.best)], seed=1, threads=threads,
                      callback=Progress('metropolis, first chunk, iterations', 'acceptance', deadline))
         chunks = [dict(iterations=s.iterations, seconds=time.time() - t, max_rhat=float(np.nanmax(s.rhat)),
                        min_ess=float(np.min(s.ess_bulk)), flagged=len(s.flagged), burn_in=s.burn_in)]
         log(f'  metropolis {s.iterations} iterations, {chunks[-1]["seconds"]:.0f} s: max R-hat {chunks[-1]["max_rhat"]:.4f}, '
             f'flagged {chunks[-1]["flagged"]}')
-        while (s.flagged or s.burn_in_failed) and time.time() - t < MCMC_LIMIT_S:
+        while (s.flagged or s.burn_in_failed) and time.time() - t < mcmc_limit_s(out):
             # chunks grow with the run (half its length so far): every continue_ summarises the whole chain, and
             # with fixed chunks of 10 000 that bookkeeping came to dominate long runs (5 min per chunk at 2.7 million
             # iterations); growing chunks do it a few dozen times in all, for at most 50% overshoot of convergence
