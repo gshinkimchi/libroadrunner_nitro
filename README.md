@@ -372,4 +372,5 @@ University of Washington). This repository is the `rrs/` folder of Tellurium Nit
 
 ## License
 
-Apache License 2.0, see [`LICENSE`](LICENSE).
+Apache License 2.0, see [`LICENSE`](LICENSE). The crates bundled under `crates/` carry their own licences:
+`antimony-rs` and `sbml-io` are MIT or Apache-2.0 (your choice), `bifurcata` is MIT.

@@ -1,6 +1,7 @@
 [package]
 name = "roadrunner_nitro_c_api"
 version.workspace = true
+license.workspace = true
 edition = "2021"
 description = "libroadrunner C API (rrc_api.h) backed by the roadrunner_nitro engine"
 
