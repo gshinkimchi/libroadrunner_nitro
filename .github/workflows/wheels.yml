@@ -4,11 +4,11 @@
 # wheels to a GitHub Release (for testers: pip install <wheel url>). Publishing to PyPI is a later step.
 name: wheels
 
+# release builds only for a version tag, or started by hand (Actions > wheels > Run workflow): not on every push
+# to main or develop, nor on pull requests (decided 2026-12-14)
 on:
   push:
-    branches: [main, develop]
     tags: ['v*']
-  pull_request:
   workflow_dispatch:
 
 permissions:

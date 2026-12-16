@@ -335,15 +335,22 @@ impl PyFitProblem {
     }
 
     /// Bootstrap from theta (a fit): a dict of ids, kind, level, x_opt, x (replicates x free parameters), value,
-    /// converged, lower, upper, median (percentile intervals over the converged replicates), n_failed.
-    #[pyo3(signature = (theta_, kind="parametric", n=1000, seed=0, level=0.95, threads=0, callback=None, method="auto"))]
+    /// converged (used in the intervals: the replicate's fit ended at a minimum), lower, upper, median (percentile
+    /// intervals over those replicates), n_failed (the ones left out). Each replicate
+    /// is fitted from theta (n_starts > 1: also from n_starts - 1 Latin hypercube points; global_method: after a
+    /// global search of the box, with population and max_evals as for fit), the lowest objective kept.
+    #[pyo3(signature = (theta_, kind="parametric", n=1000, seed=0, level=0.95, threads=0, callback=None, method="auto",
+                        n_starts=1, global_method=None, population=0, max_evals=0))]
     #[allow(clippy::too_many_arguments)]
     fn bootstrap<'py>(&mut self, py: Python<'py>, theta_: PyReadonlyArray1<f64>, kind: &str, n: usize, seed: u64, level: f64,
-                      threads: usize, callback: Option<Py<PyAny>>, method: &str) -> PyResult<Bound<'py, PyDict>> {
+                      threads: usize, callback: Option<Py<PyAny>>, method: &str, n_starts: usize, global_method: Option<String>,
+                      population: usize, max_evals: usize) -> PyResult<Bound<'py, PyDict>> {
         let p = self.get()?;
         let t = theta(p, theta_)?;
+        let global = global_method.as_deref().map(Global::parse).transpose().map_err(verr)?;
         let o = BootstrapOptions { kind: Kind::parse(kind).map_err(verr)?, n, seed, level, threads, method: Method::parse(method).map_err(verr)?,
-                                   ..Default::default() };
+                                   starts: n_starts.max(1), global,
+                                   global_opts: GlobalOptions { population, max_evals, ..Default::default() }, ..Default::default() };
         let cb_err: Mutex<Option<PyErr>> = Mutex::new(None);
         let progress = |done: usize, total: usize, best: f64| -> bool {
             let Some(cb) = &callback else { return false };
@@ -363,8 +370,9 @@ impl PyFitProblem {
         d.set_item("x_opt", arr(py, r.x_opt.clone(), &[nf])?)?;
         d.set_item("x", arr(py, r.replicates.iter().flat_map(|q| q.x.clone()).collect(), &[nr, nf])?)?;
         d.set_item("value", arr(py, r.replicates.iter().map(|q| q.nllh).collect(), &[nr])?)?;
-        d.set_item("converged", r.replicates.iter().map(|q| q.status.converged()).collect::<Vec<_>>())?;
-        d.set_item("message", r.replicates.iter().map(|q| q.status.message()).collect::<Vec<_>>())?;
+        d.set_item("converged", r.replicates.iter().map(|q| q.used()).collect::<Vec<_>>())?;
+        d.set_item("message", r.replicates.iter().map(|q| q.message()).collect::<Vec<_>>())?;
+        d.set_item("value_theta", arr(py, r.replicates.iter().map(|q| q.nllh_theta).collect(), &[nr])?)?;
         d.set_item("at_bound", r.at_bound.clone())?;
         d.set_item("lower", arr(py, r.lower.clone(), &[nf])?)?;
         d.set_item("upper", arr(py, r.upper.clone(), &[nf])?)?;
@@ -376,17 +384,17 @@ impl PyFitProblem {
     /// Posterior samples (fit::sample): a dict of the draws, their summary and diagnostics, and a SampleState that
     /// continues the run (pass it back as `state` for more iterations). starts: points on the parameter scales,
     /// cycled over the chains (empty: the nominal values); burn_in -1: found (Geweke's test, and every chain in the bulk).
-    #[pyo3(signature = (n, chains=4, temperatures=6, max_temperature=1e3, adapt_ladder=true, burn_in=-1, thin=1, seed=0,
+    #[pyo3(signature = (n, chains=4, temperatures=1, max_temperature=1e3, adapt_ladder=true, burn_in=-1, thin=1, seed=0,
                         threads=0, starts=vec![], level=0.95, hpd=false, callback=None, state=None, cov=None, sampler="metropolis",
-                        warmup=1000, max_depth=10, target_accept=0.8))]
+                        warmup=1000, max_depth=10, target_accept=0.8, max_draws=1_000_000))]
     #[allow(clippy::too_many_arguments)]
     fn sample<'py>(&mut self, py: Python<'py>, n: usize, chains: usize, temperatures: usize, max_temperature: f64, adapt_ladder: bool,
                    burn_in: i64, thin: usize, seed: u64, threads: usize, starts: Vec<Vec<f64>>, level: f64, hpd: bool,
                    callback: Option<Py<PyAny>>, state: Option<PyRef<'py, PySampleState>>, cov: Option<Vec<f64>>, sampler: &str,
-                   warmup: usize, max_depth: usize, target_accept: f64) -> PyResult<(Bound<'py, PyDict>, PySampleState)> {
+                   warmup: usize, max_depth: usize, target_accept: f64, max_draws: usize) -> PyResult<(Bound<'py, PyDict>, PySampleState)> {
         let p = self.get()?;
         let o = SampleOptions { n, chains, temperatures, max_temperature, adapt_ladder, burn_in: (burn_in >= 0).then_some(burn_in as usize),
-                                thin, seed, threads, start: starts, level, hpd, cov, sampler: Sampler::parse(sampler).map_err(verr)?,
+                                thin, max_draws, seed, threads, start: starts, level, hpd, cov, sampler: Sampler::parse(sampler).map_err(verr)?,
                                 warmup, max_depth, target_accept };
         let cb_err: Mutex<Option<PyErr>> = Mutex::new(None);
         let progress = |done: usize, total: usize, acc: f64| -> bool {
@@ -419,7 +427,7 @@ impl PyFitProblem {
         out.set_item("betas", r.state.betas.clone())?;
         out.set_item("iterations", r.state.iterations)?;
         out.set_item("evaluations", r.state.evaluations)?;
-        out.set_item("thin", thin)?;
+        out.set_item("thin", r.state.thin)?;  // the current step (max_draws may have doubled it)
         out.set_item("level", r.level)?;
         out.set_item("hpd", r.hpd)?;
         out.set_item("cancelled", r.cancelled)?;

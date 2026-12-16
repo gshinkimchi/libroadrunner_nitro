@@ -165,7 +165,7 @@ def test_modelfitter_sample_step():
         f.plot_posterior()
     with pytest.raises(ValueError, match='sample first'):
         f.plot_posterior_bands()
-    s = f.sample(n=2000, seed=1)
+    s = f.sample(n=6000, seed=1)  # plain adaptive Metropolis (the default): 2000 left sigma's R-hat at 1.011
     assert s.ids == ['k1', 'k2', 'sigma'] and not s.flagged
     assert s.median_linear[0] == pytest.approx(r.values['k1'], rel=0.05)
     f.plot_posterior()
@@ -252,3 +252,19 @@ def test_fit_model_plot_posterior_bands():
     r.plot(bands='posterior')
     r.plot(bands='posterior', noise=True)
     plt.close('all')
+
+
+def test_max_draws_bounds_memory_across_continuations():
+    # as benchmarks/compare_methods.py runs a long sample: growing continuations of one run; the kept draws stay
+    # within max_draws however long it goes, thin grows, and the posterior is still the closed-form one
+    q, mean, cov = linear_problem()
+    sd = np.sqrt(np.diag(cov))
+    s = q.sample(n=10000, chains=4, start=[list(mean)], seed=4, max_draws=2000)
+    while s.iterations < 160000:
+        s = s.continue_(max(10000, s.iterations // 2))
+        assert s.draws.shape[1] <= 2000
+    assert s.thin >= 64 and s.draws.shape[1] == -(-s.iterations // s.thin)
+    np.testing.assert_allclose(s.mean, mean, atol=0.1 * sd.max())
+    np.testing.assert_allclose(s.sd, sd, rtol=0.1)
+    # max_draws 0: every draw kept
+    assert q.sample(n=3000, chains=2, start=[list(mean)], seed=4, max_draws=0).draws.shape[1] == 3000

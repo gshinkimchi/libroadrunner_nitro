@@ -5,10 +5,12 @@ members = [".", "capi"]
 # here through maturin (pyproject.toml: dynamic = ["version"]; 1.0.0-rc.6 becomes 1.0.0rc6).
 [workspace.package]
 version = "1.0.0-rc.6"
+license = "Apache-2.0"
 
 [package]
 name = "roadrunner_nitro"
 version.workspace = true
+license.workspace = true
 edition = "2021"
 
 [lib]

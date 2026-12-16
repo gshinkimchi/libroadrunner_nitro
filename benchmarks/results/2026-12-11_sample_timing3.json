@@ -1,0 +1,131 @@
+{
+ "meta": {
+  "threads": 12,
+  "budget_s": 1800.0,
+  "starts": 20,
+  "chains": 4,
+  "temperatures": 6,
+  "target_ess": 400,
+  "started": "2026-12-11 09:30"
+ },
+ "problems": [
+  {
+   "problem": "Alkan_SciSignal2018",
+   "error": "timeout after 21600 s",
+   "wall_s": 21600.024177074432
+  },
+  {
+   "problem": "Armistead_CellDeathDis2024",
+   "loaded": true,
+   "load_s": 0.014909744262695312,
+   "n_free": 14,
+   "n_meas": 58,
+   "least_squares": false,
+   "t_objective_s": 9.68000094871968e-05,
+   "t_gradient_s": 0.0005898000090382993,
+   "fit_s": 2.686711549758911,
+   "best": -301.9161834691831,
+   "n_at_best": 8,
+   "fit_stopped": false,
+   "runs": {
+    "metropolis": {
+     "method": "metropolis",
+     "wall_s": 18.524362325668335,
+     "cancelled": false,
+     "evaluations": 228218,
+     "recorded": 20000,
+     "burn_in": 10000,
+     "burn_in_failed": true,
+     "kept_per_chain": 10000,
+     "s_per_iteration": 0.0009262181162834167,
+     "max_rhat": 1.3454512616742786,
+     "min_ess": 9.416055473307042,
+     "worst": "sd_Sphinga_obs",
+     "ess_per_1000": 0.23540138683267606,
+     "flagged": 14,
+     "acceptance": 0.2453,
+     "projected_iterations": 434806.3333249616,
+     "projected_s": 402.7255030003453,
+     "lower_bound": true
+    },
+    "nuts": {
+     "method": "nuts",
+     "wall_s": 545.7619717121124,
+     "cancelled": false,
+     "evaluations": 223321,
+     "recorded": 300,
+     "burn_in": 0,
+     "burn_in_failed": false,
+     "kept_per_chain": 300,
+     "s_per_iteration": 0.909603286186854,
+     "max_rhat": 1.2618418152152642,
+     "min_ess": 11.522877891894833,
+     "worst": "k0",
+     "ess_per_1000": 9.602398243245695,
+     "flagged": 14,
+     "acceptance": 0.6695143795744939,
+     "divergences": 175,
+     "mean_tree_depth": 6.994166666666667,
+     "projected_iterations": 11414.06505612697,
+     "projected_s": 10382.271083803631,
+     "lower_bound": true
+    }
+   },
+   "best_method": "metropolis",
+   "projected_s": 402.7255030003453,
+   "where": "desktop",
+   "lower_bound": true,
+   "wall_s": 569.1742086410522
+  },
+  {
+   "problem": "Bachmann_MSB2011",
+   "loaded": true,
+   "load_s": 0.04798603057861328,
+   "n_free": 113,
+   "n_meas": 541,
+   "least_squares": false,
+   "t_objective_s": 0.002606900001410395,
+   "t_gradient_s": 0.20007419999456033,
+   "fit_s": 3602.838483572006,
+   "best": -419.12947061975854,
+   "n_at_best": 1,
+   "fit_stopped": true,
+   "runs": {
+    "metropolis": {
+     "method": "metropolis",
+     "wall_s": 1223.1522598266602,
+     "cancelled": false,
+     "evaluations": 283227,
+     "recorded": 20000,
+     "burn_in": 9000,
+     "burn_in_failed": false,
+     "kept_per_chain": 11000,
+     "s_per_iteration": 0.06115761299133301,
+     "max_rhat": 1.8109378093109085,
+     "min_ess": 5.935191972050861,
+     "worst": "scale_SOCS3_socs3oe",
+     "ess_per_1000": 0.13489072663751955,
+     "flagged": 113,
+     "acceptance": 0.22321249999999998,
+     "projected_iterations": 750340.8059452563,
+     "projected_s": 45889.05262160488,
+     "lower_bound": true
+    },
+    "nuts": {
+     "method": "nuts",
+     "wall_s": 2138.6636288166046,
+     "cancelled": true,
+     "note": "warm-up not finished within the budget",
+     "warmup_done": 48,
+     "s_per_iteration": 44.555492267012596,
+     "lower_bound": true
+    }
+   },
+   "best_method": "metropolis",
+   "projected_s": 45889.05262160488,
+   "where": "Theo",
+   "lower_bound": true,
+   "wall_s": 6966.222096443176
+  }
+ ]
+}

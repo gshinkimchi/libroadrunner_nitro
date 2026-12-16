@@ -1,0 +1,85 @@
+{
+ "meta": {
+  "threads": 12,
+  "budget_s": 1800.0,
+  "starts": 20,
+  "chains": 4,
+  "temperatures": 6,
+  "target_ess": 400,
+  "started": "2026-12-10 19:37"
+ },
+ "problems": [
+  {
+   "problem": "Alkan_SciSignal2018",
+   "error": "timeout after 21600 s",
+   "wall_s": 21600.014338731766
+  },
+  {
+   "problem": "Armistead_CellDeathDis2024",
+   "loaded": true,
+   "load_s": 0.04536294937133789,
+   "n_free": 14,
+   "n_meas": 58,
+   "least_squares": false,
+   "t_objective_s": 0.00011079999967478216,
+   "t_gradient_s": 0.0006454000103985891,
+   "fit_s": 2.0190155506134033,
+   "best": -301.9161834691831,
+   "n_at_best": 8,
+   "runs": {
+    "metropolis": {
+     "method": "metropolis",
+     "wall_s": 18.76142907142639,
+     "cancelled": false,
+     "evaluations": 228218,
+     "recorded": 20000,
+     "burn_in": 10000,
+     "burn_in_failed": true,
+     "kept_per_chain": 10000,
+     "s_per_iteration": 0.0009380714535713196,
+     "max_rhat": 1.3454512616742786,
+     "min_ess": 9.416055473307042,
+     "worst": "sd_Sphinga_obs",
+     "ess_per_1000": 0.23540138683267606,
+     "flagged": 14,
+     "acceptance": 0.2453,
+     "projected_iterations": 434806.3333249616,
+     "projected_s": 407.8794091241624,
+     "lower_bound": true
+    },
+    "nuts": {
+     "method": "nuts",
+     "wall_s": 1007.9919981956482,
+     "cancelled": false,
+     "evaluations": 223321,
+     "recorded": 300,
+     "burn_in": 0,
+     "burn_in_failed": false,
+     "kept_per_chain": 300,
+     "s_per_iteration": 1.6799866636594136,
+     "max_rhat": 1.2618418152152642,
+     "min_ess": 11.522877891894833,
+     "worst": "k0",
+     "ess_per_1000": 9.602398243245695,
+     "flagged": 14,
+     "acceptance": 0.6695143795744939,
+     "divergences": 175,
+     "mean_tree_depth": 6.994166666666667,
+     "projected_iterations": 11414.06505612697,
+     "projected_s": 19175.477072434245,
+     "lower_bound": true
+    }
+   },
+   "best_method": "metropolis",
+   "projected_s": 407.8794091241624,
+   "where": "desktop",
+   "lower_bound": true,
+   "wall_s": 1029.4372503757477
+  },
+  {
+   "problem": "Bachmann_MSB2011",
+   "error": "timeout after 21600 s",
+   "wall_s": 21600.028999090195
+  }
+ ]
+}

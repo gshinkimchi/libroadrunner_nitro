@@ -3,7 +3,7 @@
 
 \begin{center}
 \footnotesize
-\setlength{\tabcolsep}{4pt}
+\setlength{\tabcolsep}{3pt}
 \begin{tabular}{lrrrrrrll}
 \toprule
 Problem & Parameters & Data & Fit & Profiles & Bootstrap & Metropolis & Iterations & Machine \\
@@ -15,6 +15,7 @@ Rahman (2016) & 9 & 23 & 4.4 s & 5.1 s & 19 s & 20 min & 660\,000 & Theo \\
 Boehm (2014) & 9 & 48 & 2.4 s & 3.1 s & 24 s & 9.2 s & 20\,000 & Theo \\
 Liu (2025) & 9 & 100 & 3.6 s & 3.1 s & 36 s & 1.2 min & 80\,000 & Theo \\
 Blasi (2016) & 9 & 252 & 0.0 s & 0.0 s & 0.2 s & 0.9 s & 10\,000 & Theo \\
+Sneyd (2002) & 15 & 135 & 25 s & 2.9 min & 13 min & 2 h 17 min & 5\,838\,562 & TyComputer \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -156,6 +157,33 @@ Parameter & Profile & Bootstrap & Metropolis \\
 \code{a\_k12k16\_k8k12k16} & 1.91 -- 2.54 & 1.91 -- 2.54 & 1.92 -- 2.56 \\
 \code{a\_k8k12k16\_4ac} & 3.1 -- 4.16 & 3.14 -- 4.16 & 3.09 -- 4.16 \\
 \code{sigma} & 0.233 -- 0.277 & 0.227 -- 0.271 & 0.236 -- 0.282 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{center}
+\small
+\begin{tabular}{llll}
+\toprule
+\multicolumn{4}{l}{\textbf{Sneyd (2002)}, 15 parameters, 135 measurements} \\
+\midrule
+Parameter & Profile & Bootstrap & Metropolis \\
+\midrule
+\code{k1} & 0.00262 -- 7.29 & 1.65 -- 3.11 & 0.00584 -- 6.05 \\
+\code{k2} $^\dagger$ & 0.00147 -- open & 5.46 -- $1 \times 10^{5}$ & 0.0625 -- 7.36e+04 \\
+\code{k3} & 5.12 -- 1.64e+03 & 5.24 -- 2.44e+03 & 6.71 -- 6.67e+04 \\
+\code{k4} $^\dagger$ & 0.018 -- open & 1.08e+03 -- $1 \times 10^{5}$ & 2.73 -- 9.27e+04 \\
+\code{k\_1} $^\dagger$ & open -- 1.86 & 0.265 -- 0.872 & 0.00146 -- 1.68 \\
+\code{k\_2} $^\dagger$ & open -- 1.92 & 0.001 -- 0.012 & 0.00112 -- 6.37 \\
+\code{k\_3} & 0.385 -- 3.84 & 0.218 -- 4.32 & 0.285 -- 3.76 \\
+\code{k\_4} & 31.9 -- 5.97e+03 & 13.6 -- 4.49e+03 & 0.00184 -- 2.18e+03 \\
+\code{l2} & 0.00194 -- 4.05 & 1.44 -- 2.16 & 0.00422 -- 3.86 \\
+\code{l4} & 2.44 -- 3.34 & 2.54 -- 3.96 & 2.63 -- 3.51 \\
+\code{l6} $^\dagger$ & 0.037 -- open & 9.99e+04 -- $1 \times 10^{5}$ & 1.77 -- 9.21e+04 \\
+\code{l\_2} $^\dagger$ & open -- 1.86 & 0.262 -- 1.11 & 0.00142 -- 1.67 \\
+\code{l\_4} & 0.00157 -- 287 & 0.00742 -- 28.5 & 0.022 -- 4.1e+03 \\
+\code{l\_6} $^\dagger$ & open -- 2.72e+03 & 0.0022 -- 0.0022 & 0.00135 -- 942 \\
+\code{sigma} & 0.0202 -- 0.0256 & 0.0192 -- 0.0246 & 0.0209 -- 0.0268 \\
 \bottomrule
 \end{tabular}
 \end{center}

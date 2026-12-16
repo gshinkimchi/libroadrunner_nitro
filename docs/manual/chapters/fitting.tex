@@ -1560,10 +1560,194 @@ narrow, while its profile shows that the data do not bound it from above at all.
 same at the lower bound: the bootstrap interval starts at the bound, $10^{-5}$, and the profile is open below.
 For a flagged parameter, use the profile.
 
-\paragraph{Failed replicates.} A replicate whose fit fails, or does not end at a minimum, is left out of the
-intervals and medians. The first line of the output gives the number left out (\code{n\_failed}). If it is more
-than a small fraction of the replicates, the intervals rest on the replicates that happened to fit and should
-not be trusted; \code{converged} and \code{message} say which replicates were left out and why.
+\paragraph{How each replicate is fitted, and failed replicates.} By default each replicate is fitted once, with
+the local method of \code{p.fit}, starting from \code{theta}: quick, and right when a replicate's best point is near
+the original one. A fit that creeps along a flat valley can use up its evaluations (100 per parameter for least
+squares) while still descending; it is then continued from where it stopped, up to three times. Each replicate is
+also checked against \code{theta} itself: its fit starts there, so it must end at or below \code{theta}'s objective
+on the replicate's data (\code{b.value\_theta}). A replicate whose fit ends above it is in a poorer valley, and is
+left out with that reason, as is one that cannot be evaluated or still runs out after its continuations. The ones
+left out tend to be those the data constrain least, so the intervals then come out too narrow. The first line of the
+output gives the number left out (\code{n\_failed}), and \code{b.stop\_reasons} counts why each replicate's fit
+stopped.
+
+A single start from \code{theta} has one weakness continuation cannot fix: a replicate whose best point lies
+elsewhere, at another optimum or far along a flat valley, is not found, and the replicates stay near the fit along
+the directions the data do not determine. Two options fit each replicate more thoroughly. \code{n\_starts} also
+starts it from \code{n\_starts - 1} points spread over the bounds (a Latin hypercube) and keeps the lowest objective;
+\code{global\_method} (\code{'pso'}, \code{'de'} or \code{'shade'}) runs a global search of the box first, seeded with
+\code{theta}, and polishes its best point (\code{population} and \code{max\_evals} as for \code{p.fit}). On the
+Oliveira problem of the PEtab collection (12 parameters, 1000 replicates, 8 threads), whose parameter \code{beta\_2}
+the data do not determine (its profile is open on both sides):
+
+\begin{center}
+\begin{tabular}{lrrl}
+\toprule
+Replicate fits & Time & Used & \code{beta\_2} \\
+\midrule
+one start (default) & 5.0 min & 1000 & $2.5\times10^{-5}$ -- $1.3\times10^{-4}$ \\
+\code{n\_starts=5} & 19.1 min & 1000 & $3.9\times10^{-8}$ -- 0.36 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{lstlisting}[language=Python]
+b = p.bootstrap(r.best, n_starts=5)     # each replicate from the fit and 4 more points
+print(b.stop_reasons)                   # why the replicates' fits stopped
+\end{lstlisting}
+
+When the parameters have several optima or flat directions (their profiles show it), or more than a few per cent of
+the replicates are left out, use \code{n\_starts}. Section~\ref{sec:samplewhich} follows Oliveira's bootstrap through
+the earlier versions of these rules, and what each got wrong. \code{converged} (used in the intervals) and
+\code{message} give each replicate's outcome.
+
+\paragraph{The result} holds:
+
+\begin{itemize}
+  \item \code{intervals}: a dictionary of (lower, upper) by id on each parameter's scale (log10 for most rate
+        constants), and \code{intervals\_linear} on the linear scale, as printed. An open side is \code{None}.
+  \item \code{identifiable}: true for a parameter whose interval is closed on both sides.
+  \item \code{profiles[id]}: the points of one profile, a dictionary with \code{value} (the parameter on its
+        scale), \code{nllh} (the objective at each point), \code{x} (every parameter at each point, which shows
+        which parameters compensate for this one), \code{lower}, \code{upper}, \code{end\_lower},
+        \code{end\_upper} (why each side stopped) and \code{identifiable}.
+  \item \code{better}, as above, and \code{threshold}, the rise of the objective that ends an interval.
+  \item \code{to\_dataframe()}: one row per parameter, with the estimate, the interval on both scales, and the
+        columns \code{lower\_end} and \code{upper\_end} giving why each side stopped.
+  \item \code{plot()}: each profile, the objective minus its optimum against the parameter on its scale, with
+        the threshold as a dashed line (needs matplotlib).
+\end{itemize}
+
+\paragraph{Options.} \code{params} limits the profiles to a list of parameter ids, \code{level} (default 0.95)
+sets the confidence level, \code{max\_points} (default 100) is the most steps in each direction, \code{threads}
+the cores used (default 0: all), and \code{callback(finished, total, best)} is called as for \code{p.fit}.
+Parameters and directions run in parallel, and the result does not depend on the number of threads.
+
+\subsection{Bootstrap}
+
+\code{p.bootstrap(theta)} makes replicate data sets, fits each one again starting from \code{theta}, and gives
+percentile intervals from the spread of the estimates. \code{theta} must be the optimum, normally \code{r.best}
+from \code{p.fit}: the replicates are made from it and started at it, so any other point gives wrong intervals.
+On the Boehm problem of the previous section:
+
+\begin{lstlisting}[language=Python]
+b = p.bootstrap(r.best)             # 1000 parametric replicates: 23 s on 10 cores
+print(b)
+\end{lstlisting}
+\begin{lstlisting}[style=out]
+<fit.BootstrapResult: parametric, 1000 replicates (0 failed), 95% percentile intervals>
+  Epo_degradation_BaF3: [0.0164164, 0.045856]
+  k_exp_hetero: [1e-05, 0.00252236]  (the fit is at a bound: see the profile)
+  k_exp_homo: [0.00253176, 0.0161509]
+  k_imp_hetero: [0.0124438, 0.0240804]
+  k_imp_homo: [99142.4, 100000]  (the fit is at a bound: see the profile)
+  k_phos: [13456.2, 20361.6]
+  sd_pSTAT5A_rel: [2.22313, 5.13928]
+  sd_pSTAT5B_rel: [3.89267, 8.8142]
+  sd_rSTAT5A_rel: [1.92389, 4.16275]
+\end{lstlisting}
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\textwidth]{bootstrap}
+\caption{\code{b.plot()}: histograms of the 1000 bootstrap estimates of each parameter, with the fit (solid)
+and the 95\% interval (dashed). \code{k\_exp\_hetero} and \code{k\_imp\_homo} pile up at their bounds, where the
+fit sits; their profiles in figure~\ref{fig:profiles} show the data do not bound them there.}
+\label{fig:bootstrap}
+\end{figure}
+
+\paragraph{Three kinds of replicate.} \code{kind} chooses how the replicate data sets are made.
+Section~\ref{sec:bootstrap} goes through each, step by step, on a straight line.
+
+\begin{center}
+\begin{tabularx}{\textwidth}{lY}
+\toprule
+\code{kind} & Each replicate data set \\
+\midrule
+\code{'parametric'} (default) & is the fit at \code{theta} plus new random noise from the problem's noise model:
+  for each measurement, a draw from a normal (or Laplace) distribution with that measurement's $\sigma$, added on the
+  observable's scale (the log scale for a log-transformed observable) \\
+\code{'residual'} & is the fit at \code{theta} plus the fit's own residuals, drawn at random with replacement. The
+  residuals are first standardized (each divided by its measurement's $\sigma$, on the observable's scale), centred
+  on 0 and scaled by $\sqrt{n/(n-k)}$ for the $k$ fitted parameters; a drawn residual is multiplied by the $\sigma$
+  of the measurement it is added to \\
+\code{'nonparametric'} & is drawn from the measurements themselves, with replacement: each measurement may appear
+  several times or not at all (done with weights: a measurement drawn twice counts twice in the objective) \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+The parametric bootstrap assumes the noise model is right, size and shape. The residual bootstrap takes the shape of
+the noise from the data, so it suits noise that is clearly not normal, but it assumes the standardized errors are
+interchangeable, which a model that leaves a pattern in the residuals breaks. The nonparametric bootstrap assumes
+nothing about the noise, but it changes which measurements each replicate has, treats them all as independent (which
+ignores the structure of a time course), and does poorly on small data sets. In a test with a two-parameter model,
+1000 synthetic data sets of 20 measurements each and 1000 replicates per data set, 95\% intervals contained the true
+values this often (the same data sets for every kind):
+
+\begin{center}
+\begin{tabular}{lrr}
+\toprule
+Interval & first parameter & second parameter \\
+\midrule
+parametric bootstrap & 93.8\% & 93.8\% \\
+residual bootstrap & 92.7\% & 93.0\% \\
+nonparametric bootstrap & 90.1\% & 93.4\% \\
+Fisher interval & 94.1\% & 94.2\% \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The noise in this test was normal, which favours the parametric bootstrap. Use it by default; use \code{'residual'}
+when the residuals are clearly not normal (section~\ref{sec:residuals}); and keep \code{'nonparametric'} for large
+data sets or as a check that assumes nothing about the noise. (The test is \code{bootstrap\_coverage} in the
+library's tests.)
+
+\paragraph{How many replicates.} Use at least 1000, the default (\code{n}). A 95\% percentile interval is set by
+the most extreme 2.5\% of the estimates at each end, so with fewer replicates its ends are noisy and it is too
+short on average: with 200 replicates, the parametric intervals of the test above contained the true values
+only 92.6\% and 93.3\% of the time.
+
+\paragraph{Parameters at a bound.} The output shows why the profile comes first. The fit sits at a bound for two
+parameters, and the result flags both (\code{at\_bound}). For \code{k\_imp\_homo} the fit is at the upper bound,
+$10^5$. The replicates, started there, stay near it, so its bootstrap interval, 99\,142 to 100\,000, looks
+narrow, while its profile shows that the data do not bound it from above at all. \code{k\_exp\_hetero} is the
+same at the lower bound: the bootstrap interval starts at the bound, $10^{-5}$, and the profile is open below.
+For a flagged parameter, use the profile.
+
+\paragraph{How each replicate is fitted, and failed replicates.} By default each replicate is fitted once, with
+the local method of \code{p.fit}, starting from \code{theta}: quick, and right when a replicate's best point is near
+the original one. It has two weaknesses. A replicate whose best point lies elsewhere, at another optimum or far along
+a flat valley, is not found; and a fit that creeps along a flat valley can run out of evaluations (100 per parameter
+for least squares) before it converges. Such a replicate is left out of the intervals and medians, and the ones left
+out are those the data constrain least, so the intervals come out too narrow. The first line of the output gives
+the number left out (\code{n\_failed}), and \code{b.stop\_reasons} counts why each replicate's fit stopped.
+
+Two options fit each replicate more thoroughly. \code{n\_starts} also starts it from \code{n\_starts - 1} points
+spread over the bounds (a Latin hypercube) and keeps the lowest objective; \code{global\_method} (\code{'pso'},
+\code{'de'} or \code{'shade'}) runs a global search of the box first, seeded with \code{theta}, and polishes its best
+point (\code{population} and \code{max\_evals} as for \code{p.fit}). On the Crauste problem of the PEtab collection
+(12 parameters), 200 replicates:
+
+\begin{center}
+\begin{tabular}{lrrl}
+\toprule
+Replicate fits & Time & Kept & Left out \\
+\midrule
+one start (default) & 75 s & 162 & 38: evaluations used up \\
+\code{n\_starts=5} & 143 s & 200 & none \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{lstlisting}[language=Python]
+b = p.bootstrap(r.best, n_starts=5)     # each replicate from the fit and 4 more points
+print(b.stop_reasons)                   # why the replicates' fits stopped
+\end{lstlisting}
+
+When more than a few per cent of the replicates are left out, or the parameters have several optima or flat
+directions (their profiles show it), use \code{n\_starts}; extra starts that land well converge quickly, so five
+starts cost about twice one here. \code{converged} and \code{message} give each replicate's outcome.
 
 \paragraph{The result} holds:
 
@@ -1579,8 +1763,10 @@ not be trusted; \code{converged} and \code{message} say which replicates were le
 
 \paragraph{Options.} \code{n} (default 1000) is the number of replicates, \code{level} (default 0.95) the
 confidence level, \code{seed} the random seed, \code{threads} the cores used (default 0: all), and
-\code{callback(finished, total, best)} is called as for \code{p.fit}. Replicates run in parallel, and the same
-\code{seed} gives the same replicates whatever the number of threads.
+\code{callback(finished, total, best)} is called as for \code{p.fit}; \code{n\_starts}, \code{global\_method},
+\code{population} and \code{max\_evals} choose how each replicate is fitted (above), and \code{method} its local
+optimizer. Replicates run in parallel, and the same \code{seed} gives the same replicates whatever the number of
+threads. From C: \code{fitBootstrapEx}.
 
 \subsection{Fisher intervals}
 \label{sec:fisher}
