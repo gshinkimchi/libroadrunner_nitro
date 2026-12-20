@@ -120,9 +120,12 @@ def main():
               r'profiles took under a second, the multiples are rough.}',
               r'\label{tab:methodtimes}', r'\end{table}', '']
     if any(r['bootstrap'].get('starts', 1) > 1 for r in probs):
-        lines.append(r'$^*$ With 5 starts per replicate (with one, more than 5\% of the replicates were lost), rerun '
-                     r'alongside other runs, so its multiple is approximate. Its intervals are the ones in the tables '
-                     r'below.')
+        # a bootstrap redone in the comparison itself was timed alone; one from a separate rerun ran beside other jobs
+        late = [name(r['problem']) for r in probs if r['problem'] in reruns]
+        lines.append(r'$^*$ With 5 starts per replicate (with one, more than 5\% of the replicates were lost); its '
+                     r'intervals are the ones in the tables below.'
+                     + (' ' + ', '.join(late) + (' was' if len(late) == 1 else ' were') + ' rerun alongside other '
+                        'runs, so ' + ('its' if len(late) == 1 else 'their') + ' multiple is approximate.' if late else ''))
         lines.append('')
     with open(OUT, 'w', encoding='utf-8', newline='\n') as fh:
         fh.write('\n'.join(lines))
