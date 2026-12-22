@@ -974,13 +974,17 @@ symptomatic initial concentration: $10^{-11.3}$ here, $10^{-7.8}$ in pyPESTO's s
 them, they disagreed. The difficulty is the posterior, not the code, and a low R-hat early in a run is no proof of
 convergence: the chains can agree because they have all missed the same region.
 
-\paragraph{If a sample is needed.} Plan for the cost. Metropolis scales badly as models grow: each chain moves one
-step at a time, and the number of steps it needs to cross a posterior with long, narrow valleys and undetermined
-directions grows quickly with the number of parameters. For a model of more than about ten parameters, run on a
-cluster with 40 to 60 cores, more for larger models, with one chain per core. More cores do not make a chain faster;
-they make more chains, whose effective samples add up, so the effective sample size grows in proportion to the
-cores while each chain settles in its own time. Expect hours to days. Start the chains at the best fit, check R-hat
-and the effective sample sizes as the run goes, and treat an early low R-hat with suspicion.
+\paragraph{If a sample is needed.} Plan for a cost that cannot be known in advance. In the comparison above
+Metropolis converged on 16 of the 20 problems, in times from a second to 4 hours, and on the other four did not
+converge in 35 to 80 hours. Which kind a problem is did not follow from its size or from how many parameters the
+data leave undetermined (Schwen, 30 parameters, converged in under an hour; Oliveira, 12, had not in 45), and
+nothing seen before the run told them apart. The slow cases are posteriors with long, narrow valleys, or with
+regions the chains reach only late, which a chain moving one step at a time crosses slowly. So set a time limit,
+check R-hat and the effective sample sizes as the run goes, and if after some hours the run is still far from
+converging, do not count on more time: Oliveira's largest R-hat was still 1.08 after 337 million iterations. More
+cores do not make a chain faster; they make more chains, whose effective samples add up, so a computer with many
+cores shortens a run that will converge, but does not rescue one that will not. Start the chains at the best fit,
+and treat an early low R-hat with suspicion.
 
 \paragraph{Prior information does not need a sampler.} A rate constant measured independently, say $0.10 \pm 0.03$,
 enters a fit as a prior, which acts as one more data point (section~\ref{sec:priors}); the profiles then give
@@ -991,8 +995,9 @@ not, a sample mostly shows the shape of the prior, which was known before.
 sampling adds nothing that profiles and the bootstrap do not give, and it costs far more; where the data leave
 parameters undetermined, its intervals depend on the bounds chosen for them. Prediction bands come
 from the linear (Fisher) approximation or from a bootstrap ensemble (section~\ref{sec:bands}), whose parameter sets
-are each a complete fit to the data. Use profile likelihood or the bootstrap. Sampling scales badly as models grow,
-and remains available for a reader who wants a posterior for its own sake, on a cluster for any but small models.
+are each a complete fit to the data. Use profile likelihood or the bootstrap. Sampling's cost cannot be told from the
+model in advance, from seconds to days without converging, and it remains available for a reader who wants a
+posterior for its own sake, with a time limit set.
 
 \paragraph{Costs at a glance.}
 
@@ -1003,13 +1008,13 @@ Method & Cost & Use \\
 \midrule
 Laplace & seconds & a first look at the joint uncertainty; lists poorly determined parameters; misleading
   for skewed or curved posteriors \\
-Metropolis & minutes to hours & posterior samples when the question needs them (above); tempering for several
+Metropolis & seconds to days, not known in advance; may not converge & posterior samples when the question needs them (above); tempering for several
   separate regions of good fits \\
 NUTS & hours to days & experimental, not recommended: slow on stiff models and long, curved posteriors, and can
   stall without warning (section~\ref{sec:nuts}) \\
-Profiles & seconds to minutes & the first choice: confidence intervals, and which parameters can be estimated
+Profiles & seconds to a few hours & the first choice: confidence intervals, and which parameters can be estimated
   from the data (section~\ref{sec:intervals}) \\
-Bootstrap & minutes & a check of the profile intervals; prediction bands (section~\ref{sec:intervals}) \\
+Bootstrap & seconds to a few hours & a check of the profile intervals; prediction bands (section~\ref{sec:intervals}) \\
 \bottomrule
 \end{tabularx}
 \end{center}
