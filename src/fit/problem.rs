@@ -475,6 +475,10 @@ pub struct Problem {
     sens: Vec<OnceLock<Arc<SensSetup>>>,
     /// per parameter-table row: its index among the free parameters
     fpos: Vec<Option<usize>>,
+    /// the free parameters that can reach the model (some condition's parameter or initial value depends on
+    /// them), in order: one forward-sensitivity direction each. The others (observable scales and offsets, noise
+    /// parameters) leave the states unchanged, so their state sensitivities are zero and are not integrated
+    dyn_free: Vec<usize>,
     /// per measurement: (condition, place among the condition's measurements)
     loc: Vec<(usize, usize)>,
     state_outs: Vec<u32>,
@@ -993,12 +997,25 @@ impl Problem {
         for (ci, c) in conds.iter().enumerate() {
             for (k, &(_, _, q)) in c.meas.iter().enumerate() { loc[q] = (ci, k); }
         }
-        Ok(Problem {
+        let mut p = Problem {
             params: def.params, free, observables: def.observables, measurements: def.measurements, least_squares, priors,
             rtol: 1e-8, atol: 1e-12, extras, pre, pre_d, cexprs: cexprs.into_inner(), obs, obs_d, ph_base, obs_time: ph_base + nph, ph, tconds, conds, base_keys, dir_ks,
             sens: (0..=compartment_models.len()).map(|_| OnceLock::new()).collect(), compartment_models,
-            fpos, loc, state_outs: (0..nx as u32).collect(), asg, sim_outs, pool: Mutex::new(vec![]), model,
-        })
+            fpos, dyn_free: vec![], loc, state_outs: (0..nx as u32).collect(), asg, sim_outs, pool: Mutex::new(vec![]), model,
+        };
+        let mut reach = vec![false; p.free.len()];
+        for c in &p.tconds {
+            for s in &c.leaf {
+                let mut mark = |j: usize| if let Some(f) = p.fpos[j] { reach[f] = true; };
+                match *s {
+                    Slot::Par(j, _) => mark(j),
+                    Slot::Expr(k, _) => for &j in &p.cexprs[k].leaves { mark(j) },
+                    Slot::Const(_) => {}
+                }
+            }
+        }
+        p.dyn_free = (0..p.free.len()).filter(|&f| reach[f]).collect();
+        Ok(p)
     }
 
     pub fn n_free(&self) -> usize { self.free.len() }
@@ -1123,15 +1140,17 @@ impl Problem {
         let m = self.model_of(c.model);
         let (nx, np, nf) = (m.nx, m.pnames.len(), self.free.len());
         let nk = self.dir_ks.len();
+        // sensitivity directions: one per free parameter that reaches the model (dyn[d] is direction d's free index)
+        let (dyn_, nd) = (&self.dyn_free, self.dyn_free.len());
         let CondScratch { w, regs, vals, dpre, pvals, pdpre, x, oregs, dleaf, dextra, st, pred, ss0, xss, .. } = cs;
         let tc = &self.tconds[c.sim];
         self.pre_values(tc, regs, vals, dpre, dleaf, pv, dpv, grad);
-        if grad { st.get_or_insert_with(|| Box::new(m.sens_state(self.sens_setup(c.model), nf))); }
+        if grad { st.get_or_insert_with(|| Box::new(m.sens_state(self.sens_setup(c.model), nd))); }
         // sensitivities start from the derivatives of a condition's values
         let seed = |sv: &mut SensState, d: &[f64]| {
-            for f in 0..nf {
-                for i in 0..nx { sv.s[f * nx + i] = d[(np + i) * nf + f]; }
-                for (q, &k) in self.dir_ks.iter().enumerate() { sv.c[f * nk + q] = d[k * nf + f]; }
+            for (di, &f) in dyn_.iter().enumerate() {
+                for i in 0..nx { sv.s[di * nx + i] = d[(np + i) * nf + f]; }
+                for (q, &k) in self.dir_ks.iter().enumerate() { sv.c[di * nk + q] = d[k * nf + f]; }
             }
         };
         // the steady state from w.s (parameters loaded), with its sensitivities from those in st if `grad`: Newton
@@ -1148,7 +1167,7 @@ impl Problem {
                       integrated: &mut bool, t0: f64| -> bool {
             *integrated = false;
             s0[..nx].copy_from_slice(&w.s);
-            if grad { if let Some(sv) = st.as_deref() { s0[nx..].copy_from_slice(&sv.s); } }
+            if grad { if let Some(sv) = st.as_deref() { s0[nx..nx + sv.s.len()].copy_from_slice(&sv.s); } }
             // with events, no Newton: it jumps to a steady state of the equations as they are, skipping any event
             // the trajectory would fire on the way (and the engine's own integration towards it runs no events).
             // The integration below follows the trajectory, events included
@@ -1167,7 +1186,8 @@ impl Problem {
             xss.resize(nt * nx, 0.0);
             let ok = if grad {
                 let sv = st.as_deref_mut().unwrap();
-                sv.s.copy_from_slice(&s0[nx..]);
+                let ns = sv.s.len();
+                sv.s.copy_from_slice(&s0[nx..nx + ns]);
                 w.sens = st.take();
                 let ok = if cont { m.simulate_sens_cont(w, &tss, self.rtol, self.atol, &self.state_outs, xss) }
                          else { m.simulate_sens(w, &tss, self.rtol, self.atol, &self.state_outs, xss) };
@@ -1180,7 +1200,7 @@ impl Problem {
             };
             if !ok { return false; }
             *integrated = true;
-            let n = nf * nx;
+            let n = nd * nx;
             let (rtol, atol) = (self.rtol, self.atol);
             let same = |a: &[f64], b: &[f64], asc: &[f64]| {
                 a.iter().zip(b).enumerate().all(|(i, (&p, &q))| (q - p).abs() <= atol * asc[i % nx] + rtol * q.abs())
@@ -1227,14 +1247,14 @@ impl Problem {
             for i in 0..nx {
                 if tc.fixed_init[i] { continue; }
                 vals[np + i] = w.s[i];
-                if let Some(sv) = st.as_deref() { if grad { for f in 0..nf { dpre[(np + i) * nf + f] = sv.s[f * nx + i]; } } }
+                if let Some(sv) = st.as_deref() { if grad { for (di, &f) in dyn_.iter().enumerate() { dpre[(np + i) * nf + f] = sv.s[di * nx + i]; } } }
             }
             // a parameter an event changed during pre-equilibration keeps that value, and its derivative (c), in
             // the main simulation, unless the simulation condition sets it (as the states; AMICI likewise)
             for &(k, q) in &self.asg {
                 if tc.set_par[k] { continue; }
                 vals[k] = m.param_value(w, k);
-                if let Some(sv) = st.as_deref() { if grad { for f in 0..nf { dpre[k * nf + f] = sv.c[f * nk + q]; } } }
+                if let Some(sv) = st.as_deref() { if grad { for (di, &f) in dyn_.iter().enumerate() { dpre[k * nf + f] = sv.c[di * nk + q]; } } }
             }
         }
         // the model, with the sensitivities of every free parameter integrated alongside it if `grad`
@@ -1263,7 +1283,7 @@ impl Problem {
             let last = c.nfin - 1;
             w.s.copy_from_slice(&x[last * nw..last * nw + nx]);
             if let Some(sv) = st.as_deref_mut() {
-                if grad { let n = nf * nx; sv.s.copy_from_slice(&sv.out[last * n..c.nfin * n]); }
+                if grad { let n = nd * nx; sv.s.copy_from_slice(&sv.out[last * n..c.nfin * n]); }
             }
             // continuing the run's event state (an event that fired before does not fire again at a restart); only
             // with events, so a model with delays still starts the fallback's delay history afresh
@@ -1279,7 +1299,7 @@ impl Problem {
             }
             if let Some(sv) = st.as_deref_mut() {
                 if grad {
-                    let n = nf * nx;
+                    let n = nd * nx;
                     sv.out.resize(c.times.len() * n, 0.0);
                     let (o, s) = (&mut sv.out, &sv.s);
                     for ti in c.nfin..c.times.len() { o[ti * n..(ti + 1) * n].copy_from_slice(s); }
@@ -1325,14 +1345,13 @@ impl Problem {
                 let acc = if is_sig { &mut ds[..] } else { &mut dy[..] };
                 let l = l as usize;
                 if l < nx {
-                    if let Some(sv) = st.as_deref() { for f in 0..nf { acc[f] += d * sv.out[(ti * nf + f) * nx + l]; } }
+                    if let Some(sv) = st.as_deref() { for (di, &f) in dyn_.iter().enumerate() { acc[f] += d * sv.out[(ti * nd + di) * nx + l]; } }
                 } else if l < nx + np {
                     let kk = l - nx;
                     match (self.asg.iter().find(|e| e.0 == kk), st.as_deref()) {
                         // an event-assigned parameter: its derivative at this output time (c recorded there)
                         (Some(&(_, qc)), Some(sv)) if !sv.out_c.is_empty() => {
-                            let nk = sv.c.len() / nf;
-                            for f in 0..nf { acc[f] += d * sv.out_c[(ti * nf + f) * nk + qc]; }
+                            for (di, &f) in dyn_.iter().enumerate() { acc[f] += d * sv.out_c[(ti * nd + di) * nk + qc]; }
                         }
                         _ => for f in 0..nf { acc[f] += d * dpre[kk * nf + f]; },
                     }
