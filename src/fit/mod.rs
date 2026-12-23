@@ -33,7 +33,7 @@ pub use optimize::{fisher, fisher_dof, interval_multiplier, t_quantile, fit, fit
 pub use laplace::{hessian, laplace, Laplace};
 pub use sample::{sample, ParamSummary, SampleOptions, SampleProgress, SampleState, Sampler, Samples};
 pub use profile::{profile, End, ParamProfile, ProfileOptions, ProfilePoint, Profiles};
-pub use problem::{Data, Eval, LazyProblem, Measurement, Prior, PriorKind, Noise, ObservableDef, ParamDef, Problem, ProblemDef, Scale, Value};
+pub use problem::{Data, Eval, Gradient, LazyProblem, Measurement, Prior, PriorKind, Noise, ObservableDef, ParamDef, Problem, ProblemDef, Scale, Value};
 
 #[cfg(test)]
 mod tests {

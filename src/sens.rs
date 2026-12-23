@@ -503,6 +503,30 @@ mod tests {
                    s(&["k1", "Km", "k2"]), vec![2.0, 0.5, 0.3], Rules::default()).unwrap()
     }
 
+    /// The adjoint gradient of G = sum_t c_t . x(t) agrees with the forward sensitivities' (three parameters and an
+    /// initial value), and the transposed solve inverts A^T.
+    #[test]
+    fn adjoint_matches_forward_sensitivities() {
+        let m = mm();
+        let nx = m.nx;
+        let times: Vec<f64> = (0..6).map(|i| i as f64).collect();
+        let c: Vec<f64> = (0..times.len() * nx).map(|i| 0.3 + ((i * 7) % 5) as f64 * 0.4 - 0.8 * (i % 2) as f64).collect();
+        let (_, sv) = time_sens(&m, &[], &[], &times, &[Key::Par(0), Key::Par(1), Key::Par(2), Key::Spec(0)], 1e-11, 1e-15, 0).unwrap();
+        let fwd: Vec<f64> = (0..4).map(|q| (0..times.len()).map(|t| (0..nx).map(|i| c[t * nx + i] * sv[(t * 4 + q) * nx + i]).sum::<f64>()).sum()).collect();
+        let setup = sens_setup(&m, &[0, 1, 2]);
+        let mut w = m.work();
+        m.load(&mut w, &[], &[]);
+        w.traj = Some(Box::default());
+        let mut x = vec![0.0; times.len() * nx];
+        assert!(m.simulate(&mut w, &times, 1e-11, 1e-15, &(0..nx as u32).collect::<Vec<_>>(), &mut x));
+        let (mut lam0, mut quad) = (vec![0.0; nx], vec![0.0; 3]);
+        assert!(m.adjoint_backward(&mut w, &setup, &times, &c, 1e-11, &mut lam0, &mut quad));
+        let adj = [quad[0], quad[1], quad[2], lam0[0]];
+        for q in 0..4 {
+            assert!((adj[q] - fwd[q]).abs() < 1e-7 * (1.0 + fwd[q].abs()), "q{q}: adjoint {} forward {}", adj[q], fwd[q]);
+        }
+    }
+
     #[test]
     fn rate_derivs_match_finite_difference() {
         let m = mm();

@@ -224,6 +224,25 @@ class Problem:
         self._p.rtol = v
 
     @property
+    def gradient_method(self):
+        """How gradients of the objective are computed (settable): 'forward' (default), forward sensitivities, one
+        per estimated parameter that reaches the model; or 'adjoint', one backward run per condition whatever the
+        number of parameters, for conditions without events, delays, algebraic rules, pre-equilibration or
+        steady-state measurements (forward sensitivities for the others). Only the objective's gradient: methods
+        that need the residuals' Jacobian (trust-region least squares, Levenberg-Marquardt) always use forward
+        sensitivities, so the adjoint pays with method='lbfgsb'."""
+        return self._p.gradient_method
+
+    @gradient_method.setter
+    def gradient_method(self, v):
+        self._p.gradient_method = v
+
+    def adjoint_coverage(self):
+        """Per simulated condition: (id, None if gradient_method='adjoint' computes its gradient by the adjoint, else
+        the reason it uses forward sensitivities)."""
+        return self._p.adjoint_coverage()
+
+    @property
     def atol(self):
         """Absolute tolerance of every simulation (default 1e-12); settable."""
         return self._p.atol

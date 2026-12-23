@@ -40,27 +40,27 @@ fn rms(n: usize, f: impl Fn(usize) -> f64) -> f64 { ((0..n).map(|i| f(i).powi(2)
 /// simulate uses BDF below this relative tolerance, Rodas4 otherwise. BDF is 1.0-4.8x faster from
 /// rtol 1e-5 down (roadrunner's default is 1e-6) with roadrunner-level error; Rodas4 wins on small
 /// or event-heavy models at looser tolerances.
-pub(super) const BDF_BELOW_RTOL: f64 = 2e-5;
+pub(crate) const BDF_BELOW_RTOL: f64 = 2e-5;
 // Rodas4 (Hairer & Wanner), transformed coefficients.
-const GAM: f64 = 0.25;
-const A: [[f64; 5]; 5] = [
+pub(super) const GAM: f64 = 0.25;
+pub(super) const A: [[f64; 5]; 5] = [
     [1.544, 0.0, 0.0, 0.0, 0.0],
     [0.9466785280815826, 0.2557011698983284, 0.0, 0.0, 0.0],
     [3.314825187068521, 2.896124015972201, 0.9986419139977817, 0.0, 0.0],
     [1.221224509226641, 6.019134481288629, 12.53708332932087, -0.6878860361058950, 0.0],
     [1.221224509226641, 6.019134481288629, 12.53708332932087, -0.6878860361058950, 1.0],
 ];
-const C: [[f64; 5]; 5] = [
+pub(super) const C: [[f64; 5]; 5] = [
     [-5.6688, 0.0, 0.0, 0.0, 0.0],
     [-2.430093356833875, -0.2063599157091915, 0.0, 0.0, 0.0],
     [-0.1073529058151375, -9.594562251023355, -20.47028614809616, 0.0, 0.0],
     [7.496443313967647, -10.24680431464352, -33.99990352819905, 11.70890893206160, 0.0],
     [8.083246795921522, -7.981132988064893, -31.52159432874371, 16.31930543123136, -6.058818238834054],
 ];
-const CT: [f64; 6] = [0.0, 0.386, 0.21, 0.63, 1.0, 1.0];
-const D: [f64; 6] = [0.25, -0.1043, 0.1035, -0.0362, 0.0, 0.0];
+pub(super) const CT: [f64; 6] = [0.0, 0.386, 0.21, 0.63, 1.0, 1.0];
+pub(super) const D: [f64; 6] = [0.25, -0.1043, 0.1035, -0.0362, 0.0, 0.0];
 // Rodas4 dense output: y(t + th h) = (1-th) y0 + th (y1 + (1-th) (d1 + th d2)), d = H k[0..5].
-const H: [[f64; 5]; 2] = [
+pub(super) const H: [[f64; 5]; 2] = [
     [10.12623508344586, -7.487995877610167, -34.80091861555747, -7.992771707568823, 1.025137723295662],
     [-0.6762803392801253, 6.087714651680015, 16.43084320892478, 24.76722511418386, -6.594389125716872],
 ];
@@ -84,7 +84,7 @@ impl Model {
     pub(super) fn step(&self, w: &mut Work, t: f64, t1: f64, h: &mut f64, rtol: f64, atol: f64) -> Option<f64> {
         let nx = self.nx;
         let nj = self.jac.len();
-        let Work { rr, rf, v, ev, s: y, yn, dy, fx, f0, k, jf, pivf, y0, lo, up, atol_scale: asc, stats: w_stats, hist, ctl, .. } = w;
+        let Work { rr, rf, v, ev, s: y, yn, dy, fx, f0, k, jf, pivf, y0, lo, up, atol_scale: asc, stats: w_stats, hist, ctl, traj, .. } = w;
         if !(*h > 0.0) { *h = if ctl.h0 > 0.0 { ctl.h0 } else { (1e-6 * (t1 - t).abs()).max(1e-12) }; }
         *h = ctl.lim(*h);
         self.full_at_solver(hist, rf, v, ev, y, t);
@@ -146,6 +146,7 @@ impl Model {
                 err = (err / nx.max(1) as f64).sqrt();
             }
             if ok && err <= 1.0 {
+                if let Some(tr) = traj.as_deref_mut() { tr.broken = true; } // no BDF interpolant for the adjoint
                 y0.copy_from_slice(y);
                 y.copy_from_slice(dy);
                 w_stats[1] += 1;
@@ -188,7 +189,7 @@ impl Model {
     pub(super) fn bdf_step(&self, w: &mut Work, t: f64, t1: f64, rtol: f64, atol: f64) -> Option<f64> {
         let nx = self.nx;
         let np = self.pnames.len();
-        let Work { rr, rf, v, ev, s: y, jf, pivf, lo, up, tmp, bdf: b, atol_scale: asc, stats: w_stats, hist, ctl, sens, .. } = w;
+        let Work { rr, rf, v, ev, s: y, jf, pivf, lo, up, tmp, bdf: b, atol_scale: asc, stats: w_stats, hist, ctl, sens, traj, .. } = w;
         let max_order = if ctl.max_order > 0 { ctl.max_order.min(BDF_MAX) } else { BDF_MAX };
         let Bdf { d, order, h, t: bt, neq, lu: has_lu, lufac, crate_, jev, sc, nlu, jage, defer } = b;
         let [yp, psi, dd, yn, f, dy, wt] = sc; // wt: inverse error weights 1 / (atol * scale + rtol |y|)
@@ -331,6 +332,8 @@ impl Model {
             let (a, b) = d.split_at_mut((j + 1) * nx);
             for (x, &y) in a[j * nx..].iter_mut().zip(&b[..nx]) { *x += y; }
         }
+        // adjoint: the accepted step's interpolant (the polynomial outputs come from), for the backward pass
+        if let Some(tr) = traj.as_deref_mut() { tr.push(ynew_t, *h, k, &d[..(k + 1) * nx]); }
         // sensitivities: the same step for every direction, with the Jacobian at the accepted point
         if let Some(st) = sens.as_deref_mut() {
             self.full_at_solver(hist, rf, v, ev, y, ynew_t);
