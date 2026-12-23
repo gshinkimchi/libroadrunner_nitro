@@ -100,15 +100,13 @@ What is new:
 3. **A backward integrator.** BDF on the linear adjoint system with the stored J (re-evaluated at the interpolated
    state, or stored per step), the jumps at measurement times as restarts (order 1, as at events today), the
    quadrature accumulated per step.
-4. **Events.** Phase 2a: events at fixed times (the trigger depends on time only), which Smith's are: the
-   adjoint jumps by the transpose of the state reset's Jacobian at the event time. Phase 2b: state-triggered
-   events, whose times depend on p: the extra terms of the event-time sensitivity (as AMICI, Froehlich et al. 2017).
-   Until 2b, a problem with state-triggered events keeps forward sensitivities.
+4. **Events: not planned.** Models with events fall back to forward sensitivities (decided 2026-12-23). For the
+   record: fixed-time events need a jump of the adjoint by the transpose of the reset's Jacobian; state-triggered
+   events also the event-time sensitivity (Froehlich et al. 2017).
 5. **Pre-equilibration and steady-state measurements.** At a steady state the adjoint is one linear solve,
    J^T lambda = -(dg/dx)^T (AMICI's steady-state adjoint), with the same fallback as now (integrate when Newton
    fails). The initial condition then carries lambda(t0) into the pre-equilibration's steady state the same way.
-6. **Parameters assigned by events, delays, algebraic rules**: kept on forward sensitivities at first; refused for
-   adjoint with a clear message, as forward sensitivities refuse what they cannot do.
+6. **Events, delays, algebraic rules**: such a model uses forward sensitivities whatever is asked, and says so.
 
 ## Interfaces
 
@@ -152,15 +150,22 @@ too long".
 
 ## Plan and effort
 
+Decided 2026-12-23: models with events, delays or algebraic rules fall back to forward sensitivities (no
+adjoint event handling). Of the large collection problems none has events or algebraic rules:
+
+| Needs | Problems |
+|---|---|
+| step 1 only (no events, no pre-equilibration) | Lang (294 free), Bachmann (113), Lucarelli (84), Beer (72), Giordano (50), Raia (39) |
+| step 1 and pre-equilibration | Raimundez (136), Isensee (46), Zheng (46), Weber (36) |
+| forward sensitivities (events) | Smith (25) |
+
 | Step | Work | Gain |
 |---|---|---|
-| 0. Static parameters without directions | 1-2 days | Smith 29% per gradient; any problem with scales, offsets or sigmas |
-| 1. Transposed solve, stored forward run, backward BDF, quadrature; no events, no pre-equilibration | 1-2 weeks | adjoint gradients for event-free problems |
-| 2a. Events at fixed times | days | Smith |
-| 3. Pre-equilibration and steady-state measurements | days | many collection problems |
-| 4. Timing study, `'auto'` | days | the default chosen on evidence |
-| 2b. State-triggered events | 1-2 weeks | the rest of the collection |
-| 5. Checkpointing | if memory requires | the largest models |
+| 0. Static parameters without directions | done (cee150b) | Bachmann 7x, Raimundez 2.4x, Smith 1.5x per gradient |
+| 1. Transposed solve, stored forward run, backward BDF, quadrature; no events, no pre-equilibration | 1-2 weeks | adjoint gradients for six large problems |
+| 2. Timing study on those six; `'auto'` for the profiles' and bootstrap's refits | days | the test of success |
+| 3. Pre-equilibration and steady-state measurements | days | four more large problems |
+| 4. Checkpointing | if memory requires | the largest models |
 
 ## Risks
 
