@@ -1,6 +1,6 @@
 # Adjoint sensitivities: design
 
-Status: proposal, for review. Step 0 is implemented; the adjoint steps are not. Date: 2026-12-23.
+Status: steps 0 and 1 implemented (`Problem.gradient_method = 'adjoint'`); the timing study (step 2) is next. Date: 2026-12-23.
 
 ## Goal
 
@@ -162,10 +162,19 @@ adjoint event handling). Of the large collection problems none has events or alg
 | Step | Work | Gain |
 |---|---|---|
 | 0. Static parameters without directions | done (cee150b) | Bachmann 7x, Raimundez 2.4x, Smith 1.5x per gradient |
-| 1. Transposed solve, stored forward run, backward BDF, quadrature; no events, no pre-equilibration | 1-2 weeks | adjoint gradients for six large problems |
+| 1. Transposed solve, stored forward run, backward Rodas4, quadrature; no events, no pre-equilibration | done (604f95e) | Lucarelli 3.5x, Lang 1.8x, Bachmann 1.6x per gradient |
 | 2. Timing study on those six; `'auto'` for the profiles' and bootstrap's refits | days | the test of success |
 | 3. Pre-equilibration and steady-state measurements | days | four more large problems |
 | 4. Checkpointing | if memory requires | the largest models |
+
+Step 1 as built (2026-12-23): the backward pass is Rodas4, not BDF (one-step, so the jumps at measurement times
+cost nothing), with steps clipped at the forward steps' starts. Of the six problems listed for step 1, Beer and
+Giordano turned out to have switches in their rate laws and fall back to forward (`Problem.adjoint_coverage()`
+names the reason per condition); switches are a candidate for a later step. Accuracy against forward
+sensitivities (0.1 off the nominal parameters): median per-entry relative difference 1e-8 (Lang 7e-7), largest
+4e-5 (Lang; unchanged by a 10x tighter backward run, so set by the forward solution both share) and 3e-4 on one
+small Bachmann entry. Near an optimum, where the gradient is near zero, the absolute difference is what matters
+(Lucarelli: 8e-5 on entries of 1e-2).
 
 ## Risks
 
