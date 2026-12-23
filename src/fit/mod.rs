@@ -38,6 +38,7 @@ pub use problem::{Data, Eval, LazyProblem, Measurement, Prior, PriorKind, Noise,
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rayon::prelude::*;
 
     fn sbml(ant: &str) -> String { antimony::sbml::write_sbml(&antimony::parse(ant).document) }
 
@@ -830,33 +831,32 @@ mod tests {
     }
 
     /// Stage 3 gate: coverage of 95% bootstrap intervals over synthetic data sets drawn from known parameters
-    /// (A(t) = A0 e^{-k t}, 20 times, normal noise 0.1). Slow: run with --ignored --nocapture.
+    /// (A(t) = A0 e^{-k t}, 20 times, normal noise 0.1). 1000 data sets and 1000 replicates each, as the manual's table:
+    /// with 200 and 200 the estimate itself scatters by 0.02 and the percentile intervals are too narrow.
     #[test]
-    #[ignore]
     fn bootstrap_coverage() {
         let times: Vec<f64> = (1..=20).map(|i| 0.5 * i as f64).collect();
         let (a0, k) = (5.0f64, 0.3f64);
         let truth = [a0, k.log10()];
         let gauss = |r: &mut crate::model::Rng| (-2.0 * r.unif().ln()).sqrt() * (2.0 * std::f64::consts::PI * r.unif()).cos();
-        let datasets: usize = std::env::var("RRN_COVERAGE_DATASETS").ok().and_then(|v| v.parse().ok()).unwrap_or(200);
+        let datasets: usize = std::env::var("RRN_COVERAGE_DATASETS").ok().and_then(|v| v.parse().ok()).unwrap_or(1000);
+        let replicates: usize = std::env::var("RRN_COVERAGE_B").ok().and_then(|v| v.parse().ok()).unwrap_or(1000);
         for kind in [Kind::Parametric, Kind::Residual, Kind::Nonparametric] {
             // the same synthetic data sets for every kind
             let mut rng = crate::model::Rng::new(11);
-            let mut hits = [0usize; 2];
-            let mut wald = [0usize; 2];
-            for ds in 0..datasets {
+            let data: Vec<Vec<Measurement>> = (0..datasets).map(|_| times.iter().map(|&t| Measurement { condition: "c".into(), observable: "y".into(),
+                time: t, value: a0 * (-k * t).exp() + 0.1 * gauss(&mut rng), ..Default::default() }).collect()).collect();
+            let inside: Vec<[[bool; 2]; 2]> = data.into_par_iter().enumerate().map(|(ds, measurements)| {
                 let mut def = exp_problem();
-                def.measurements = times.iter().map(|&t| Measurement { condition: "c".into(), observable: "y".into(), time: t,
-                    value: a0 * (-k * t).exp() + 0.1 * gauss(&mut rng), ..Default::default() }).collect();
+                def.measurements = measurements;
                 let p = Problem::new(def).unwrap();
                 let r = fit(&p, &FitOptions { n_starts: 1, x0: Some(truth.to_vec()), ..Default::default() }, None).unwrap();
-                let b = bootstrap(&p, &r.best().x, &BootstrapOptions { kind, n: std::env::var("RRN_COVERAGE_B").ok().and_then(|v| v.parse().ok()).unwrap_or(200), seed: ds as u64, ..Default::default() }, None).unwrap();
+                let b = bootstrap(&p, &r.best().x, &BootstrapOptions { kind, n: replicates, seed: ds as u64, ..Default::default() }, None).unwrap();
                 let fi = fisher(&p, &r.best().x, 0.95).unwrap();
-                for j in 0..2 {
-                    if b.lower[j] <= truth[j] && truth[j] <= b.upper[j] { hits[j] += 1; }
-                    if fi.lower[j] <= truth[j] && truth[j] <= fi.upper[j] { wald[j] += 1; }
-                }
-            }
+                std::array::from_fn(|j| [b.lower[j] <= truth[j] && truth[j] <= b.upper[j], fi.lower[j] <= truth[j] && truth[j] <= fi.upper[j]])
+            }).collect();
+            let count = |m: usize| -> [usize; 2] { std::array::from_fn(|j| inside.iter().filter(|h| h[j][m]).count()) };
+            let (hits, wald) = (count(0), count(1));
             let cov = hits.map(|h| h as f64 / datasets as f64);
             println!("{kind:?}: bootstrap coverage A0 {:.3}, k {:.3}; Wald coverage A0 {:.3}, k {:.3} ({datasets} data sets)",
                      cov[0], cov[1], wald[0] as f64 / datasets as f64, wald[1] as f64 / datasets as f64);
@@ -1180,6 +1180,32 @@ mod tests {
         (p.rtol, p.atol) = (1e-11, 1e-14);
         assert!(!p.least_squares);
         fd_check(&p, &[0.6f64.log10(), 0.15f64.log10(), 2.5f64.ln(), 12.0, -1.0], 1e-5);
+    }
+
+    #[test]
+    fn gradient_from_a_steady_state() {
+        // the state starts at its steady state a / b and never moves, but the sensitivities relax: steps chosen on
+        // the state's error alone would jump over that
+        let ant = "model st
+            compartment C = 1
+            species S in C
+            J1: -> S; a
+            J2: S -> ; b*S
+            S = 2; a = 1; b = 0.5
+        end";
+        let def = ProblemDef {
+            sbml: sbml(ant),
+            params: vec![par("a", Scale::Lin, 0.1, 10.0, 1.0, true)],
+            conditions: vec![("c".into(), vec![])],
+            observables: vec![obs("y", "S", "1", Noise::Normal, Scale::Lin)],
+            measurements: [1.0, 5.0, 100.0].iter().map(|&t| Measurement { condition: "c".into(), observable: "y".into(), time: t, value: 0.0, ..Default::default() }).collect(),
+            ..Default::default()
+        };
+        let e = Problem::new(def).unwrap().evaluate(&[1.0], true, true).unwrap();
+        for (j, t) in e.jac.iter().zip([1.0f64, 5.0, 100.0]) {
+            let want = (1.0 - (-0.5 * t).exp()) / 0.5;
+            assert!((j - want).abs() < 1e-4, "t {t}: {j} vs {want}");
+        }
     }
 
     #[test]

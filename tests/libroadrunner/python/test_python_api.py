@@ -1,6 +1,7 @@
 """Unit test style tests for roadrunner Python API"""
 
 import os
+import subprocess
 import sys
 import unittest
 import numpy
@@ -46,6 +47,7 @@ except ImportError:
 #  into thinking the function TestModelFactory is a test, which will fail.
 #  So we import TestModelFactory as an alias.
 import roadrunner.tests.TestModelFactory as tmf
+from roadrunner import SelectionRecord
 
 Config.setValue(Config.LLJIT_OPTIMIZATION_LEVEL, Config.NONE)
 
@@ -56,6 +58,11 @@ class RoadRunnerTests(unittest.TestCase):
         # print(getAvailableTestModels())
         self.testModel = tmf.TestModelFactory("SimpleFlux")
         self.rr = RoadRunner(self.testModel.str())
+
+    def addTestEvent(self):
+        """roadrunner_nitro: the event the skipped event tests lacked: S1 = 50 when time passes 2"""
+        self.rr.addEvent("E1", True, "time > 2", False)
+        self.rr.addEventAssignment("E1", "S1", "50", True)
 
     def tearDown(self) -> None:
         pass
@@ -97,9 +104,9 @@ class RoadRunnerTests(unittest.TestCase):
             list(self.rr.__dict__.keys())
         )
 
-    @unittest.skip("__eq__ may be implemented, may not. If not we should do")
-    def test___eq__(self):
-        pass
+    def test___eq__(self):  # roadrunner_nitro: was skipped upstream
+        self.assertTrue(self.rr == self.rr)
+        self.assertFalse(self.rr == RoadRunner(self.testModel.str()))
 
     def test___getitem__(self):
         self.assertEqual(self.rr.__getitem__("S1"), 10.0)
@@ -127,10 +134,9 @@ class RoadRunnerTests(unittest.TestCase):
         print(s)
         self.assertIn("roadrunner", s)
 
-    @unittest.skip("Method not implemented yet (but should be)")
-    def test_getCompartmentIds(self):
-        """This method is missing from the rr api"""
-        pass
+    def test_getCompartmentIds(self):  # roadrunner_nitro: was skipped upstream
+        """rr has no such method (as upstream); its model does"""
+        self.assertEqual(['default_compartment'], list(self.rr.model.getCompartmentIds()))
 
     def test_addCompartment(self):
         """The rr._addCompartment() method is called by the
@@ -158,35 +164,37 @@ class RoadRunnerTests(unittest.TestCase):
         self.rr.addSpeciesAmount("NewSpecies", "default_compartment", 123.3, False, False, "", True)
         self.assertEqual(self.rr.NewSpecies, 123.3)
 
-    @unittest.skip
-    def test_removeInitialAssignment(self):
-        self.assertEqual(
-            self.rr.removeInitialAssignment(),
-        )
+    def test_removeInitialAssignment(self):  # roadrunner_nitro: was skipped upstream
+        self.rr.addSpeciesConcentration("NewSpec", "default_compartment", 13.3, False, False, "", False)
+        self.rr.addInitialAssignment("NewSpec", "S1+S2", True)
+        self.assertIn("<initialAssignment ", self.rr.getSBML())
+        self.rr.removeInitialAssignment("NewSpec", True)
+        self.assertNotIn("<initialAssignment ", self.rr.getSBML())
 
-    @unittest.skip
-    def test_removeParameter(self):
-        self.assertEqual(
-            self.rr.removeParameter(), )
+    def test_removeParameter(self):  # roadrunner_nitro: was skipped upstream
+        self.rr.addParameter("k_new", 3, True)
+        self.assertIn("k_new", self.rr.model.getGlobalParameterIds())
+        self.rr.removeParameter("k_new", True)
+        self.assertEqual(["kf", "kb"], list(self.rr.model.getGlobalParameterIds()))
 
-    @unittest.skip
-    def test_removeReaction(self):
-        self.assertEqual(
-            self.rr.removeReaction(),
-        )
+    def test_removeReaction(self):  # roadrunner_nitro: was skipped upstream
+        self.rr.removeReaction("_J0", True)
+        self.assertEqual(["_J1"], list(self.rr.model.getReactionIds()))
 
-    @unittest.skip
-    def test_removeRules(self):
-        self.assertEqual(
-            self.rr.removeRules(),
+    def test_removeRules(self):  # roadrunner_nitro: was skipped upstream
+        self.rr.addParameter("p_new", 1, False)
+        self.rr.addAssignmentRule("p_new", "S1+5", True)
+        self.assertEqual(15, self.rr.p_new)
+        self.rr.removeRules("p_new", False, True)
+        self.assertNotIn("assignmentRule", self.rr.getCurrentSBML())
+        self.rr.S1 = 1
+        self.assertEqual(15, self.rr.p_new)  # no longer follows S1
 
-        )
-
-    @unittest.skip
-    def test_removeSpecies(self):
-        self.assertEqual(
-            self.rr.removeSpecies(),
-        )
+    def test_removeSpecies(self):  # roadrunner_nitro: was skipped upstream
+        self.rr.addSpeciesConcentration("NewSpec", "default_compartment", 1, False, False, "", True)
+        self.assertIn("NewSpec", self.rr.model.getFloatingSpeciesIds())
+        self.rr.removeSpecies("NewSpec", True)
+        self.assertEqual(["S1", "S2"], list(self.rr.model.getFloatingSpeciesIds()))
 
     def test_diffstep_getter(self):
         self.assertEqual(self.rr._diffstep_getter(), 0.02)
@@ -207,41 +215,63 @@ class RoadRunnerTests(unittest.TestCase):
         self.rr.addAssignmentRule("SNew", "S1+5", True)
         self.assertEqual(self.rr.SNew, 15)
 
-    @unittest.skip("Not sure how to test this right now")
-    def test_addDelay(self):
-        pass
+    def test_addDelay(self):  # roadrunner_nitro: was skipped upstream
+        self.addTestEvent()
+        self.rr.addDelay("E1", "1", True)
+        s1 = self.rr.simulate(0, 4, 9)[:, 1]  # the trigger turns true just after 2: S1 = 50 just after 3
+        self.assertLess(s1[6], 10)
+        self.assertGreater(s1[7], 45)
 
-    @unittest.skip("Not sure how to test this right now")
-    def test_addEvent(self):
-        pass
+    def test_addEvent(self):  # roadrunner_nitro: was skipped upstream
+        self.addTestEvent()
+        self.assertIn("E1", self.rr.getCurrentSBML())
+        s1 = self.rr.simulate(0, 4, 5)[:, 1]
+        self.assertAlmostEqual(8.22267, s1[2], 4)  # the event has not happened at 2
+        self.assertAlmostEqual(45.2915, s1[3], 3)
 
-    @unittest.skip("Not sure how to test this right now")
-    def test_addEventAssignment(self):
-        pass
+    def test_addEventAssignment(self):  # roadrunner_nitro: was skipped upstream
+        self.addTestEvent()
+        self.rr.addEventAssignment("E1", "S2", "20", True)
+        data = self.rr.simulate(0, 2.0001, 3)
+        self.assertAlmostEqual(50, data[-1, 1], 2)
+        self.assertAlmostEqual(20, data[-1, 2], 2)
 
-    @unittest.skip("Not sure how to test this right now")
-    def test_addInitialAssignment(self):
-        self.rr.addSpeciesConcentration("NewSpec", "default_compartment", 13.3, False, True, "", False)
+    def test_addInitialAssignment(self):  # roadrunner_nitro: was skipped upstream
+        self.rr.addSpeciesConcentration("NewSpec", "default_compartment", 13.3, False, False, "", False)
         self.rr.addInitialAssignment("NewSpec", "S1+S2", True)
+        self.assertEqual(self.rr.S1 + self.rr.S2, self.rr.NewSpec)
 
-    @unittest.skip("Not sure how to test this right now")
-    def test_addPriority(self):
-        pass
+    def test_addPriority(self):  # roadrunner_nitro: was skipped upstream
+        # simultaneous events: the highest priority first, so the lowest assigns last
+        self.addTestEvent()
+        self.rr.addEvent("E2", True, "time > 2", False)
+        self.rr.addEventAssignment("E2", "S1", "70", False)
+        self.rr.addPriority("E1", "1", False)
+        self.rr.addPriority("E2", "5", True)
+        self.assertAlmostEqual(50, self.rr.simulate(0, 2.0001, 3)[-1, 1], 2)
 
-    @unittest.skip("Not sure how to test this right now")
-    def test_addRateRule(self):
-        pass
+    def test_addRateRule(self):  # roadrunner_nitro: was skipped upstream
+        self.rr.addSpeciesConcentration("NewSpec", "default_compartment", 1, False, True, "", False)
+        self.rr.addRateRule("NewSpec", "2", True)
+        self.assertAlmostEqual(7, self.rr.simulate(0, 3, 2, ["time", "NewSpec"])[-1, 1], 6)
 
-    @unittest.skip("Not sure how to test this right now")
-    def test_addTrigger(self):
-        pass
+    def test_addTrigger(self):  # roadrunner_nitro: was skipped upstream
+        self.addTestEvent()
+        self.rr.addTrigger("E1", "time > 3", True)
+        s1 = self.rr.simulate(0, 4, 5)[:, 1]
+        self.assertLess(s1[3], 10)
+        self.assertGreater(s1[4], 45)
 
     def test_clearModel(self):
         self.assertTrue(self.rr.clearModel())
 
-    @unittest.skip("Not sure how to test this right now. Docs are not clear")
-    def test_createSelection(self):
-        pass
+    def test_createSelection(self):  # roadrunner_nitro: was skipped upstream
+        sel = self.rr.createSelection("[S1]")
+        self.assertEqual(("S1", ""), (sel.p1, sel.p2))
+        sel = self.rr.createSelection("ec(_J0,kf)")
+        self.assertEqual(("_J0", "kf"), (sel.p1, sel.p2))
+        with self.assertRaises(Exception):
+            self.rr.createSelection("no_such_id")
 
     def test_default_compartment(self):
         self.assertEqual(self.rr.default_compartment, 1)
@@ -249,9 +279,12 @@ class RoadRunnerTests(unittest.TestCase):
     def test_diffstep(self):
         self.assertEqual(self.rr.diffstep, 0.02)
 
-    @unittest.skip("This API is unclear. ")
-    def test_ensureSolversRegistered(self):
-        self.rr.ensureSolversRegistered()
+    def test_ensureSolversRegistered(self):  # roadrunner_nitro: was skipped upstream
+        """The method is not in the Python API; what it ensures is."""
+        self.assertIn("cvode", self.rr.getRegisteredIntegratorNames())
+        self.assertIn("gillespie", self.rr.getRegisteredIntegratorNames())
+        self.assertIn("nleq2", self.rr.getRegisteredSteadyStateSolverNames())
+        self.assertIn("forward", self.rr.getRegisteredSensitivitySolverNames())
 
     def test_getAvailableIntegrators(self):
         self.assertEqual(self.rr.getAvailableIntegrators(), ("cvode",))
@@ -356,9 +389,20 @@ class RoadRunnerTests(unittest.TestCase):
         x = self.rr.getFloatingSpeciesInitialConcentrationIds()
         self.assertEqual(x, ("init([S1])", "init([S2])",))
 
-    @unittest.skip("figure out how to use")
-    def test_getFrequencyResponse(self):
-        pass
+    def test_getFrequencyResponse(self):  # roadrunner_nitro: was skipped upstream
+        # against (i w - J)^-1 dv/dkin of the linear model -> S1 <-> S2 ->
+        rr = RoadRunner(tmf.TestModelFactory("OpenLinearFlux").str())
+        rr.steadyState()
+        J = numpy.array(rr.getFullJacobian())
+        got = numpy.array(rr.getFrequencyResponse(0.01, 3, 4, "kin", "S1", False, False))
+        self.assertEqual((4, 3), got.shape)
+        i = list(rr.getFullJacobian().rownames).index("S1")
+        b = numpy.zeros(len(J))
+        b[i] = 1
+        for w, amplitude, phase in got:
+            h = numpy.linalg.solve(1j * w * numpy.eye(len(J)) - J, b)[i]
+            self.assertAlmostEqual(abs(h), amplitude, 4)
+            self.assertAlmostEqual(0, (numpy.degrees(numpy.angle(h)) - phase + 180) % 360 - 180, 3)
 
     def test_getFullEigenValues(self):
         print(dir(self.testModel))
@@ -417,10 +461,11 @@ class RoadRunnerTests(unittest.TestCase):
         self.assertEqual(rr.model['q'], 7)
         self.assertEqual(rr.getValue('q'), 7)
 
-    @unittest.skip("No way to use this method from Python - it "
-                   "requires an out parameter as input")
-    def test_getIds(self):
-        pass
+    def test_getIds(self):  # roadrunner_nitro: was skipped upstream
+        ids = self.rr.getIds()
+        for x in ("S1", "[S1]", "kf", "_J0", "init(S1)", "default_compartment"):
+            self.assertIn(x, ids)
+        self.assertEqual(["kf", "kb"], list(self.rr.getIds(SelectionRecord.GLOBAL_PARAMETER)))
 
     def test_getIndependentFloatingSpeciesIds(self):
         self.assertEqual(self.rr.getIndependentFloatingSpeciesIds(), ["S1"])
@@ -493,11 +538,21 @@ class RoadRunnerTests(unittest.TestCase):
             self.rr.getNrMatrix(),
         )
 
-    @unittest.skip("No idea what the argument for this method should be?")
-    def test_getParamPromotedSBML(self):
-        self.assertEqual(
-            self.rr.getParamPromotedSBML(),
-        )
+    def test_getParamPromotedSBML(self):  # roadrunner_nitro: was skipped upstream
+        sbml = '''<sbml xmlns="http://www.sbml.org/sbml/level3/version1/core" level="3" version="1"><model id="m">
+        <listOfCompartments><compartment id="c" size="1" constant="true"/></listOfCompartments>
+        <listOfSpecies><species id="S" compartment="c" initialAmount="1" hasOnlySubstanceUnits="false"
+            boundaryCondition="false" constant="false"/></listOfSpecies>
+        <listOfReactions><reaction id="J" reversible="false" fast="false">
+        <listOfReactants><speciesReference species="S" stoichiometry="1" constant="true"/></listOfReactants>
+        <kineticLaw><math xmlns="http://www.w3.org/1998/Math/MathML"><apply><times/><ci>k</ci><ci>S</ci></apply></math>
+        <listOfLocalParameters><localParameter id="k" value="0.5"/></listOfLocalParameters></kineticLaw>
+        </reaction></listOfReactions></model></sbml>'''
+        promoted = self.rr.getParamPromotedSBML(sbml)
+        self.assertNotIn("localParameter", promoted)
+        rr = RoadRunner(promoted)
+        self.assertEqual(["J_k"], list(rr.model.getGlobalParameterIds()))
+        self.assertEqual(0.5, rr["J"])
 
     def test_getRatesOfChange(self):
         print(self.rr.getRatesOfChange())
@@ -649,9 +704,11 @@ class RoadRunnerTests(unittest.TestCase):
             self.rr.getSensitivitySolver().getName()
         )
 
-    @unittest.skip("This method should be not be visible in Python")
-    def test_getSupportedIdTypes(self):
+    def test_getSupportedIdTypes(self):  # roadrunner_nitro: was skipped upstream
         """returns a bit field of the ids that this class supports."""
+        types = self.rr.getSupportedIdTypes()
+        for bit in (SelectionRecord.FLOATING_AMOUNT, SelectionRecord.GLOBAL_PARAMETER, SelectionRecord.REACTION_RATE):
+            self.assertEqual(bit, types & bit)
 
     def test_getUnscaledConcentrationControlCoefficientMatrix(self):
         expected = self.testModel.unscaledConcentrationControlCoefficientMatrix()
@@ -911,17 +968,13 @@ class RoadRunnerTests(unittest.TestCase):
         print(data)
         self.assertEqual((11, 3), data.shape)
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "reads the resident memory from /proc")
+    @unittest.skipIf(sys.platform.startswith("win"), "reads the resident memory from ps")  # roadrunner_nitro: was Linux only
     def test_loadStateS_does_not_leak_when_loading_fails(self):
         """loadStateS takes ownership of the state; it must be freed even when
         the state is rejected."""
 
         def resident_mb():
-            with open("/proc/self/status") as f:
-                for line in f:
-                    if line.startswith("VmRSS:"):
-                        return int(line.split()[1]) / 1024.0
-            self.fail("VmRSS not found in /proc/self/status")
+            return int(subprocess.check_output(["ps", "-o", "rss=", "-p", str(os.getpid())])) / 1024.0
 
         bad_state = bytes(len(self.rr.saveStateS()))  # wrong magic number
         rr2 = RoadRunner()
@@ -936,17 +989,13 @@ class RoadRunnerTests(unittest.TestCase):
         growth = resident_mb() - before
         self.assertLess(growth, 5.0, "failed loadStateS leaked %.1f MB over 1000 calls" % growth)
 
-    @unittest.skipUnless(sys.platform.startswith("linux"), "reads the resident memory from /proc")
+    @unittest.skipIf(sys.platform.startswith("win"), "reads the resident memory from ps")  # roadrunner_nitro: was Linux only
     def test_saveStateS_does_not_leak(self):
         """saveStateS hands ownership of the serialized state to the caller;
         the wrapper must free it once it has been copied into bytes."""
 
         def resident_mb():
-            with open("/proc/self/status") as f:
-                for line in f:
-                    if line.startswith("VmRSS:"):
-                        return int(line.split()[1]) / 1024.0
-            self.fail("VmRSS not found in /proc/self/status")
+            return int(subprocess.check_output(["ps", "-o", "rss=", "-p", str(os.getpid())])) / 1024.0
 
         self.rr.simulate(0, 10, 11)
         state = self.rr.saveStateS()
@@ -997,19 +1046,26 @@ class RoadRunnerTests(unittest.TestCase):
         self.rr.regenerateModel()
         self.assertTrue(self.rr.isModelLoaded())
 
-    @unittest.skip("unclear on how to use this method")
-    def test_removeCompartment(self):
+    def test_removeCompartment(self):  # roadrunner_nitro: was skipped upstream
+        self.rr.addCompartment("C1", 2, True)
+        self.assertIn("C1", self.rr.model.getCompartmentIds())
+        self.rr.removeCompartment("C1", True)
+        self.assertEqual(["default_compartment"], list(self.rr.model.getCompartmentIds()))
         self.rr.removeCompartment("default_compartment", True)
-        with self.assertRaises(AttributeError):
+        with self.assertRaises((AttributeError, RuntimeError)):  # libroadrunner: RuntimeError
             self.rr.default_compartment
 
-    @unittest.skip("no events in model - add one ")
-    def test_removeEvent(self):
-        pass
+    def test_removeEvent(self):  # roadrunner_nitro: was skipped upstream
+        self.addTestEvent()
+        self.rr.removeEvent("E1", True)
+        self.assertNotIn("<event ", self.rr.getCurrentSBML())
+        self.assertLess(self.rr.simulate(0, 4, 5)[:, 1].max(), 10.1)
 
-    @unittest.skip("no events in model - add one ")
-    def test_removeEventAssignments(self):
-        print(self.rr.removeEventAssignments())
+    def test_removeEventAssignments(self):  # roadrunner_nitro: was skipped upstream
+        self.addTestEvent()
+        self.rr.removeEventAssignments("E1", "S1", True)
+        self.assertIn("<event ", self.rr.getCurrentSBML())
+        self.assertLess(self.rr.simulate(0, 4, 5)[:, 1].max(), 10.1)
 
     def test_reset(self):
         self.rr.reset()
@@ -1063,9 +1119,10 @@ class RoadRunnerTests(unittest.TestCase):
         self.rr.setBoundary("S1", True)
         self.assertEqual(1, self.rr.getBoundarySpeciesAmountsNamedArray().size)
 
-    @unittest.skip("We can setConstant but how to getConstant?")
-    def test_setConstant(self):
-        self.rr.setConstant("S1", False)
+    def test_setConstant(self):  # roadrunner_nitro: was skipped upstream
+        self.rr.setConstant("kf", False, True)
+        self.rr.addRateRule("kf", "1", True)  # only a non-constant parameter can have one
+        self.assertAlmostEqual(2.1, self.rr.simulate(0, 2, 2, ["time", "kf"])[-1, 1], 6)
 
     def test_setDiffStepSize(self):
         self.rr.setDiffStepSize(1e-6)
@@ -1080,23 +1137,28 @@ class RoadRunnerTests(unittest.TestCase):
             self.rr.kf, 6
         )
 
-    @unittest.skip("How to getHasOnlySubstanceUnits?")
-    def test_setHasOnlySubstanceUnits(self):
+    def test_setHasOnlySubstanceUnits(self):  # roadrunner_nitro: was skipped upstream
+        self.rr.default_compartment = 2
         self.rr.setHasOnlySubstanceUnits("S1", True)
+        self.assertAlmostEqual(1, self.rr._J0)  # kf * S1 with S1 the amount 10, not the concentration 5
 
-    @unittest.skip("This function looks broken?")
-    def test_setInitAmount(self):
-        self.rr.setInitAmount("S1", 45.6, True)
+    def test_setInitAmount(self):  # roadrunner_nitro: was skipped upstream
+        self.rr.setInitAmount("S1", 45.6)
         self.assertEqual(
             self.rr.S1, 45.6
         )
+        self.rr.S1 = 1
+        self.rr.reset()
+        self.assertEqual(self.rr.S1, 45.6)
 
-    @unittest.skip("This function looks broken?")
-    def test_setInitConcentration(self):
-        self.rr.setInitConcentration("S1", 45.6, True)
+    def test_setInitConcentration(self):  # roadrunner_nitro: was skipped upstream
+        self.rr.setInitConcentration("S1", 45.6)
         self.assertEqual(
             self.rr.S1, 45.6
         )
+        self.rr.S1 = 1
+        self.rr.reset()
+        self.assertEqual(self.rr.S1, 45.6)
 
     def test_setIntegrator(self):
         self.rr.setIntegrator("gillespie")
@@ -1117,22 +1179,24 @@ class RoadRunnerTests(unittest.TestCase):
             "1 + 2 + 3 + 4 + 5"
         )
 
-    @unittest.skip("What should go in RoadRunnerOptions?")
-    def test_setOptions(self):
+    def test_setOptions(self):  # roadrunner_nitro: was skipped upstream
         opt = RoadRunnerOptions()
-        self.assertEqual(
-            self.rr.setOptions(),
-        )
+        opt.jacobianStepSize = 0.001
+        self.rr.setOptions(opt)
+        self.assertEqual(0.001, self.rr.options.jacobianStepSize)
 
-    @unittest.skip("how to use?")
-    def test_setPersistent(self):
-        self.assertEqual(
-            self.rr.setPersistent(),
-        )
+    def test_setPersistent(self):  # roadrunner_nitro: was skipped upstream
+        self.addTestEvent()
+        self.rr.setPersistent("E1", False, True)
+        self.assertIn('persistent="false"', self.rr.getCurrentSBML())
+        self.rr.setPersistent("E1", True, True)
+        self.assertIn('persistent="true"', self.rr.getCurrentSBML())
 
-    @unittest.skip("How to get the reversible flag back after we've set it?")
-    def test_setReversible(self):
-        pass
+    def test_setReversible(self):  # roadrunner_nitro: was skipped upstream
+        self.rr.setReversible("_J0", True)
+        self.assertIn('<reaction id="_J0" reversible="true"', self.rr.getCurrentSBML())
+        self.rr.setReversible("_J0", False)
+        self.assertIn('<reaction id="_J0" reversible="false"', self.rr.getCurrentSBML())
 
     def test_setSteadyStateSolver(self):
         self.rr.setSteadyStateSolver("newton")
@@ -1149,17 +1213,18 @@ class RoadRunnerTests(unittest.TestCase):
             self.rr.getSteadyStateThreshold(), 6
         )
 
-    @unittest.skip("how to use?")
-    def test_setTriggerInitialValue(self):
-        self.assertEqual(
-            self.rr.setTriggerInitialValue(),
-        )
+    def test_setTriggerInitialValue(self):  # roadrunner_nitro: was skipped upstream
+        self.addTestEvent()
+        self.rr.setTriggerInitialValue("E1", True, True)
+        self.assertIn('initialValue="true"', self.rr.getCurrentSBML())
+        self.rr.setTriggerInitialValue("E1", False, True)
+        self.assertIn('initialValue="false"', self.rr.getCurrentSBML())
 
-    @unittest.skip("What values are set on a RoadRunner instance?")
-    def test_setValue(self):
-        self.assertEqual(
-            self.rr.setValue(),
-        )
+    def test_setValue(self):  # roadrunner_nitro: was skipped upstream
+        self.rr.setValue("S1", 3.5)
+        self.rr.setValue("kf", 2)
+        self.assertEqual((3.5, 2), (self.rr.S1, self.rr.getValue("kf")))
+        self.assertEqual(7, self.rr._J0)
 
     def test_simulate(self):
         expected = self.testModel.timeSeriesResult()
@@ -1220,9 +1285,8 @@ class RoadRunnerTests(unittest.TestCase):
             ['time', "[S1]", '[S2]']
         )
 
-    @unittest.skip("unclear how to test. Should this method be private?")
-    def test_validateCurrentSBML(self):
-        self.assertTrue(self.rr.validateCurrentSBML())
+    def test_validateCurrentSBML(self):  # roadrunner_nitro: was skipped upstream
+        self.assertFalse(self.rr.validateCurrentSBML())  # no message: valid
 
     def test_load_model_with_large_recursion_limit(self):
         """

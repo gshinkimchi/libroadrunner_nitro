@@ -135,6 +135,23 @@ evaluate at the current state, as every other elasticity path does and as libroa
 
 ## Known differences (tracked as expected failures)
 
+Update, 2026-12-22: both rows below are resolved, and the seven tests pass.
+
+- Forward sensitivities now jump where a `floor`, `ceil`, comparison or event switches, as the trajectory does.
+- `factorial` between whole numbers now gives libroadrunner's value: the product x (x - 1) (x - 2) ... over the
+  positive factors (8/3 gives 2.963), checked against libroadrunner 2.11 on 24 values. Whole numbers are unchanged.
+- The 35 fast-reaction cases of the SBML Test Suite are no longer skipped: all 35 pass (1789 in all). The tests
+  libroadrunner itself skips, because they were never written or could not run, now have bodies and pass.
+- Simulations now stop at the jumps of `floor` and `ceil`. This changes 22 of 1069 benchmark models; against tight
+  references most are as accurate as before or better (BIOMD0000000693 was grossly wrong and is now right; six have a
+  somewhat larger error of the same order).
+- The steady-state search recognizes a limit cycle and ends there, after trying Newton all round it, instead of
+  following it for 200 000 steps. 12 models that had no answer now have one; each was checked to be a steady state
+  with real libroadrunner's rates of change.
+- What is still not run is the 34 flux-balance cases and the tests under "Excluded from libroadrunner's suite" below.
+  One test is an expected failure by design: setting an attribute that is neither a model element nor a RoadRunner
+  attribute raises an error (`DELIBERATE` in `tests/conftest.py`).
+
 | Tests | Difference | Status |
 | --- | --- | --- |
 | 4 forward sensitivity tests (Model269, Model28) | The rate law contains `factorial(ceil(S1*p1))`. The exact derivative of a step function is 0, but `p1` moves the times the step jumps, which libroadrunner's finite differences capture. | Limitation: exact forward sensitivities need jump conditions at discontinuities. |
@@ -163,7 +180,7 @@ original author only tested on macOS.
 
 ## Open decisions
 
-1. **Non-integer `factorial`:** keep round(x)!, match libroadrunner's 2.963 (once someone finds what it
+1. **Non-integer `factorial`** (decided 2026-12-22: match libroadrunner, see "Known differences"): keep round(x)!, match libroadrunner's 2.963 (once someone finds what it
    computes), or use gamma(x+1)?
 2. **The libroadrunner reference for correctness:** the spec's criterion "within 1e-6 of libroadrunner"
    should become "judged against the test suites' expected results; roadrunner_nitro must pass everything

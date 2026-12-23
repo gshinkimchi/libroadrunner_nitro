@@ -1,5 +1,6 @@
 //! Forward sensitivities integrated with the state's BDF steps, steady-state sensitivities, and the
 //! model accessors crate::sens builds its tapes from.
+use super::integrate::{rms, BDF_ERR};
 use super::*;
 use rayon::prelude::*;
 
@@ -29,6 +30,26 @@ impl SensState {
             p *= (te - (b.t - b.h * j as f64)) / (b.h * (j + 1) as f64);
             for i in 0..nx { out[i] += d[(j + 1) * nx + i] * p; }
         }
+    }
+    /// Take the step `Model::sens_solve` computed (order k): the differences updated as the state's.
+    pub(super) fn accept(&mut self, nx: usize, k: usize) {
+        let stride = self.stride(nx);
+        for ((d, sf), rf) in self.ds.chunks_mut(stride).zip(self.s.chunks_mut(nx)).zip(self.r.chunks(nx)) {
+            let (a, bb) = d.split_at_mut((k + 2) * nx);
+            for i in 0..nx { bb[i] = rf[i] - a[(k + 1) * nx + i]; a[(k + 1) * nx + i] = rf[i]; }
+            for j in (0..=k).rev() {
+                let (a, bb) = d.split_at_mut((j + 1) * nx);
+                for i in 0..nx { a[j * nx + i] += bb[i]; }
+            }
+            sf.copy_from_slice(&d[..nx]);
+        }
+    }
+
+    /// The share of a sensitivity's error that counts for the size of the next step.
+    pub(super) fn bias(&self) -> f64 { if self.errcon { 1.0 } else { 1.0 / 6.0 } }
+    /// The largest error norm over the directions of e times their difference j, in the last step's weights.
+    pub(super) fn err(&self, nx: usize, j: usize, e: f64) -> f64 {
+        self.ds.chunks(self.stride(nx)).zip(self.wt.chunks(nx)).map(|(d, w)| rms(nx, |i| e * d[j * nx + i] * w[i])).fold(0.0, f64::max)
     }
     pub(super) fn record_current(&mut self, q: usize) {
         let n = self.s.len();
@@ -69,7 +90,7 @@ impl Model {
         setup.sw.prep(&mut swr);
         SensState { setup, nd, s: z(nd * nx), c: z(nd * nk), out: vec![], out_c: vec![], nk, ds: z(nd * (BDF_MAX + 3) * nx), pt,
                     jf: z(nx * nx), piv: vec![0; nx], lo: vec![], up: vec![], yp: z(nd * nx), psi: z(nd * nx), r: z(nd * nx),
-                    b: z(nd * nx), wv: z(nd * self.nv), tmp: z(BDF_MAX + 3),
+                    errcon: false, wt: z(nd * nx), unit: z(nd), b: z(nd * nx), wv: z(nd * self.nv), tmp: z(BDF_MAX + 3),
                     swr, gx: z(nx), gp: z(nk), dtau: z(nd), dtau_t: f64::NAN, failed: false }
     }
 
@@ -106,6 +127,17 @@ impl Model {
             let ok = run(w, out);
             w.sens = sv;
             return ok;
+        }
+        // the size of one unit of each direction, as CVODES' 1 / pbar: relative to the parameters it moves (a
+        // parameter at 0 counts as 1), or else to the states it starts from
+        {
+            let Work { rr, s, sens, .. } = &mut *w;
+            let st = sens.as_deref_mut().unwrap();
+            let rel = |ds: &[f64], x: &mut dyn Iterator<Item = f64>| ds.iter().zip(x).map(|(d, x)| d.abs() / if x == 0.0 { 1.0 } else { x.abs() }).fold(0.0, f64::max);
+            for f in 0..st.nd {
+                let u = rel(&st.c[f * st.nk..(f + 1) * st.nk], &mut st.setup.ks.iter().map(|&k| rr[nx + k]));
+                st.unit[f] = if u > 0.0 { u } else { rel(&st.s[f * nx..(f + 1) * nx], &mut s.iter().copied()).max(f64::MIN_POSITIVE) };
+            }
         }
         let ok = run(w, out);
         ok && !w.sens.as_deref().is_some_and(|st| st.failed)
@@ -157,6 +189,24 @@ impl Model {
         ok
     }
 
+    /// d s / dt = J s + (df/dp) c at every output time of a finished `simulate_sens` run (`st`: its state, `x`: the
+    /// states at `times`). None if an event assigned parameters (`w` holds only their last values).
+    pub fn sens_rates(&self, w: &mut Work, mut st: Box<SensState>, times: &[f64], x: &[f64]) -> Option<Vec<f64>> {
+        if self.events.iter().any(|ev| ev.asg.iter().any(|&(tg, _)| tg as usize >= self.nx)) { return None; }
+        let (nx, np) = (self.nx, self.pnames.len());
+        let mut out = std::mem::take(&mut st.out);
+        let mut js = vec![0.0; nx];
+        for ((&t, xt), row) in times.iter().zip(x.chunks(nx.max(1))).zip(out.chunks_mut((st.nd * nx).max(1))) {
+            self.full_at(&w.hist, &mut w.rf, &mut w.v, &mut w.ev, xt, t);
+            self.sens_b(&mut st, xt, &w.rr[nx..nx + np], t);
+            for (s, b) in row.chunks_mut(nx).zip(st.b.chunks(nx)) {
+                self.jac_mul(&w.ev, s, &mut js);
+                for ((s, j), b) in s.iter_mut().zip(&js).zip(b) { *s = j + b; }
+            }
+        }
+        Some(out)
+    }
+
     /// Some rate depends on time explicitly (a steady state is then defined only at a given time).
     pub fn time_dependent(&self) -> bool { !self.dt.is_empty() }
 
@@ -199,7 +249,7 @@ impl Model {
             let Work { ra, s, hist, .. } = &mut *w;
             self.aux_at(hist, ra, s, t);
         }
-        let Some(q) = (0..self.comps.len()).find(|&q| (w.ra[self.comps[q] as usize] != 0.0) != w.prevc[q]) else { return };
+        let Some(q) = (0..self.comps.len()).find(|&q| super::events::flipped(w.ra[self.comps[q] as usize], w.prevc[q])) else { return };
         if !fminus {
             self.bdf_interp(w, t_lo);
             let Work { rr, v, yn, hist, f0, .. } = &mut *w;
@@ -260,18 +310,22 @@ impl Model {
         }
     }
 
-    /// The accepted state step (order k, c = h / alpha_k) for every direction: the BDF corrector of the linear
-    /// sensitivity equation, ((1/c) I - J) delta = J yp + b - psi / c, then the differences updated as the state's.
+    /// The state's step (order k, c = h / alpha_k) for every direction: the BDF corrector of the linear sensitivity
+    /// equation, ((1/c) I - J) delta = J yp + b - psi / c, into st.r. Returns the largest error norm of a direction (1: at
+    /// the tolerances, see SensState::errcon; None: no solution); `SensState::accept` then takes the step.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn sens_step(&self, st: &mut SensState, ev: &[f64], params: &[f64], y: &[f64], t: f64, c: f64, k: usize) -> bool {
+    pub(super) fn sens_solve(&self, st: &mut SensState, ev: &[f64], params: &[f64], y: &[f64], t: f64, c: f64, k: usize,
+                             rtol: f64, atol: f64, asc: &[f64]) -> Option<f64> {
         let nx = self.nx;
         let stride = st.stride(nx);
-        if !self.factor(ev, 1.0 / c, &mut st.jf, &mut st.piv, &mut st.lo, &mut st.up) { return false; }
+        if !self.factor(ev, 1.0 / c, &mut st.jf, &mut st.piv, &mut st.lo, &mut st.up) { return None; }
         self.sens_b(st, y, params, t);
         let nd = st.nd;
-        let SensState { s, ds, b, r, yp, psi, piv, lo, up, .. } = &mut *st;
-        let (piv, lo, up, b) = (&*piv, &*lo, &*up, &*b);
-        let one = |(f, ((((d, sf), ypf), psif), rf)): (usize, ((((&mut [f64], &mut [f64]), &mut [f64]), &mut [f64]), &mut [f64]))| -> bool {
+        let SensState { s, ds, b, r, yp, psi, piv, lo, up, wt, unit, errcon, .. } = &mut *st;
+        let (piv, lo, up, b, s, unit) = (&*piv, &*lo, &*up, &*b, &*s, &*unit);
+        // without errcon the size of a state counts too, at least 1e-3 of the largest: one that starts at 0 has none
+        let (share, size, least) = if *errcon { (1.0, 0.0, 0.0) } else { (1e-3, 1.0, 1e-3 * inf_norm(y)) };
+        let one = |(f, ((((d, wf), ypf), psif), rf)): (usize, ((((&mut [f64], &mut [f64]), &mut [f64]), &mut [f64]), &mut [f64]))| -> f64 {
             ypf.copy_from_slice(&d[..nx]);
             psif.fill(0.0);
             for j in 1..=k {
@@ -281,24 +335,20 @@ impl Model {
             self.jac_mul(ev, ypf, rf);
             for i in 0..nx { rf[i] += b[f * nx + i] - psif[i] / c; }
             sparse_solve(piv, lo, up, rf);
-            if !rf.iter().all(|x| x.is_finite()) { return false; }
-            let (a, bb) = d.split_at_mut((k + 2) * nx);
-            for i in 0..nx { bb[i] = rf[i] - a[(k + 1) * nx + i]; a[(k + 1) * nx + i] = rf[i]; }
-            for j in (0..=k).rev() {
-                let (a, bb) = d.split_at_mut((j + 1) * nx);
-                for i in 0..nx { a[j * nx + i] += bb[i]; }
-            }
-            sf.copy_from_slice(&d[..nx]);
-            true
+            if !rf.iter().all(|x| x.is_finite()) { return f64::INFINITY; }
+            for i in 0..nx { wf[i] = share / (atol * asc[i] * unit[f] + rtol * (s[f * nx + i].abs() + size * unit[f] * y[i].abs().max(least))); }
+            rms(nx, |i| BDF_ERR[k] * rf[i] * wf[i])
         };
-        if nd * self.jfull.len().max(nx) >= SENS_PAR_WORK {
-            ds.par_chunks_mut(stride).zip(s.par_chunks_mut(nx)).zip(yp.par_chunks_mut(nx)).zip(psi.par_chunks_mut(nx))
-                .zip(r.par_chunks_mut(nx)).enumerate().map(one).reduce(|| true, |a, b| a && b)
+        let e = if nd * self.jfull.len().max(nx) >= SENS_PAR_WORK {
+            ds.par_chunks_mut(stride).zip(wt.par_chunks_mut(nx)).zip(yp.par_chunks_mut(nx)).zip(psi.par_chunks_mut(nx))
+                .zip(r.par_chunks_mut(nx)).enumerate().map(one).reduce(|| 0.0, f64::max)
         } else {
-            ds.chunks_mut(stride).zip(s.chunks_mut(nx)).zip(yp.chunks_mut(nx)).zip(psi.chunks_mut(nx))
-                .zip(r.chunks_mut(nx)).enumerate().map(one).fold(true, |a, b| a && b)
-        }
+            ds.chunks_mut(stride).zip(wt.chunks_mut(nx)).zip(yp.chunks_mut(nx)).zip(psi.chunks_mut(nx))
+                .zip(r.chunks_mut(nx)).enumerate().map(one).fold(0.0, f64::max)
+        };
+        e.is_finite().then_some(e)
     }
+
     /// The aux tape (assignment rules, reaction rates, event expressions; `outputs` index its registers).
     pub fn aux_tape(&self) -> &Tape { &self.aux }
     /// Aux registers of the time breakpoints: switch times in rate laws (`piecewise(x, time > t1, y)`), each an

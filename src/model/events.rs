@@ -2,14 +2,17 @@
 //! execution (priorities, delays, persistence, sensitivity jumps).
 use super::*;
 
+/// A watched value (0 or 1 for a comparison, a whole number for floor and ceil) changed; NaN equals NaN.
+pub(super) fn flipped(a: f64, b: f64) -> bool { a != b && !(a.is_nan() && b.is_nan()) }
+
 impl Model {
     // ------------------------------------------------------------ events
 
     /// Any trigger value at (s, t) differs from w.prev.
-    pub(super) fn changed(&self, hs: &Hist, ra: &mut [f64], prev: &[bool], prevc: &[bool], s: &[f64], t: f64) -> bool {
+    pub(super) fn changed(&self, hs: &Hist, ra: &mut [f64], prev: &[bool], prevc: &[f64], s: &[f64], t: f64) -> bool {
         self.aux_at(hs, ra, s, t);
         self.events.iter().zip(prev).any(|(e, &p)| (ra[e.trig as usize] != 0.0) != p)
-            || self.comps.iter().zip(prevc).any(|(&r, &p)| (ra[r as usize] != 0.0) != p)
+            || self.comps.iter().zip(prevc).any(|(&r, &p)| flipped(ra[r as usize], p))
     }
 
     /// At a point where the integrator stalls: if a watched comparison or event trigger flips within a tiny Euler
@@ -93,7 +96,7 @@ impl Model {
         let mut fired = false;
         for _ in 0..10_000 {
             self.aux_at(hist, ra, s, t);
-            for (p, &r) in prevc.iter_mut().zip(&self.comps) { *p = ra[r as usize] != 0.0; }
+            for (p, &r) in prevc.iter_mut().zip(&self.comps) { *p = ra[r as usize]; }
             for (e, ev) in self.events.iter().enumerate() {
                 let cur = ra[ev.trig as usize] != 0.0;
                 if cur && !prev[e] {

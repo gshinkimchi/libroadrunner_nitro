@@ -588,12 +588,15 @@ edits! {
 
 #[no_mangle]
 pub unsafe extern "C" fn setInitAmount(handle: RRHandle, sid: *const c_char, initAmount: f64) -> bool {
+    // the initial amount and the current one, as libroadrunner
     ed(handle, true, |s| edit::set_init_amount(s, &st(sid)?, initAmount))
+        && with(handle, false, |r| { r.rr.set_value(&st(sid)?, initAmount)?; Ok(true) })
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn setInitConcentration(handle: RRHandle, sid: *const c_char, initConcentration: f64) -> bool {
     ed(handle, true, |s| edit::set_init_concentration(s, &st(sid)?, initConcentration))
+        && with(handle, false, |r| { r.rr.set_value(&format!("[{}]", st(sid)?), initConcentration)?; Ok(true) })
 }
 
 #[no_mangle]

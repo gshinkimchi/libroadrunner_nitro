@@ -78,3 +78,23 @@ fn selection_id_lists() {
     assert_eq!(r.floating_init_ids(), ["init([S1])"]);
     assert_eq!(r.floating_rate_ids(), ["S1'"]);
 }
+
+#[test]
+fn a_seed_still_holds_after_a_stoichiometry_change() {
+    // a stoichiometry change rebuilds the model, which must take the seed along: every model instance starts from
+    // the same fixed stream, so setSeed had no effect on the draws made after the change
+    // (two events tied on priority fire in random order: S2 ends as 5 or 7)
+    let run = |seeds: std::ops::Range<u64>| -> Vec<f64> {
+        seeds.map(|seed| {
+            let mut r = load("J1: S1 -> S2; k*S1; S1 = 1; S2 = 0; k = 0; E1: at time > 1, priority = 1: S2 = 5; \
+                              E2: at time > 1, priority = 1: S2 = 7", |s| s);
+            r.set_seed(seed).unwrap();
+            r.set_stoichiometry_cell(0, 0, -2.0).unwrap();
+            r.simulate().unwrap();
+            r.get_value("S2").unwrap()
+        }).collect()
+    };
+    let a = run(1..21);
+    assert_eq!(a, run(1..21));
+    assert!(a.contains(&5.0) && a.contains(&7.0), "{a:?}");
+}

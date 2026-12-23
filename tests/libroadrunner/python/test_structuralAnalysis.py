@@ -132,17 +132,16 @@ class StructuralAnalysisTests(RoadRunnerTest):
     def test_BimolecularEnd_ExtendedStoicMatrix(self):
         self.checkExtendedStoicMatrix("BimolecularEnd")
 
-    @unittest.skip("L0 matrix is empty for this model. Currently there is a "
-                   "bug in RoadRunner's swig interface when porting an "
-                   "empty Matrix to empty Python np array")
+    # roadrunner_nitro: these two were skipped upstream. The matrices are empty (three independent species); the test
+    # model's own L0Matrix() crashes on an empty matrix, so the expected shape is written here
     def test_BimolecularEnd_L0Matrix(self):
-        self.checkL0Matrix("BimolecularEnd")
+        rr = RoadRunner(tmf.TestModelFactory("BimolecularEnd").str())
+        self.assertEqual(0, rr.getL0Matrix().size)
 
-    @unittest.skip("Conservation matrix is empty for this model. Currently there is a "
-                   "bug in RoadRunner's swig interface when porting an "
-                   "empty Matrix to empty Python np array")
     def test_BimolecularEnd_ConservationMatrix(self):
-        self.checkConservationMatrix("BimolecularEnd")
+        rr = RoadRunner(tmf.TestModelFactory("BimolecularEnd").str())
+        rr.conservedMoietyAnalysis = True
+        self.assertEqual((0, 3), rr.getConservationMatrix().shape)
 
 if __name__ == "__main__":
     unittest.main()

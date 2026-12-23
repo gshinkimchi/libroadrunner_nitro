@@ -65,21 +65,6 @@ _NITRO_BETTER = {
     # symbolic derivative gives 0.1.
     'test_python_api.py::RoadRunnerTests::test_getUnscaledSpeciesElasticity',
 }
-# Known differences, kept visible as expected failures (strict: a fix makes them fail, so they are removed).
-_KNOWN = {
-    # Sensitivities through a step function of a state, here factorial(ceil(S1*p1)): the engine's exact
-    # derivative of the step is 0, but p1 moves the times the step jumps, which finite differences
-    # (libroadrunner) capture. Needs jump conditions in the forward sensitivity equations.
-    'test_forwardSensitivitySolver.py::FFSIntegrationTests::testModel269WithRoadRunnerInstance': 'sensitivity through a step function',
-    'test_forwardSensitivitySolver.py::FFSIntegrationTests::testModel269WithoutRoadRunnerInstance': 'sensitivity through a step function',
-    'test_forwardSensitivitySolver.py::FFSIntegrationTests::testModel28WithRoadRunnerInstance': 'sensitivity through a step function',
-    'test_forwardSensitivitySolver.py::FFSIntegrationTests::testModel28WithoutRoadRunnerInstance': 'sensitivity through a step function',
-    # factorial(k1/k2) with k1/k2 = 2.667: SBML defines factorial for non-negative integers only. The engine
-    # gives round(x)! = 6; libroadrunner gives 2.963, which matches no standard definition (gamma(x+1) = 4.01).
-    'test_integrator.py::CVODEIntegratorTests::testFactorialInRateLawWithRoadRunnerInstance': 'non-integer factorial (decision pending)',
-    'test_integrator.py::CVODEIntegratorTests::testFactorialInRateLawWithoutRoadRunnerInstance': 'non-integer factorial (decision pending)',
-    'test_integrator.py::CVODEIntegratorTests::testFactorialInRateLawWithoutRoadRunnerInstanceFFS': 'non-integer factorial (decision pending)',
-}
 _SWIG_DETAIL = {
     # r.__dict__ == ['this']: the SWIG proxy's attribute layout, not part of the API.
     'test_python_api.py::RoadRunnerTests::test___dict__',
@@ -93,9 +78,6 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         if any(item.nodeid.endswith(k) for k in _NITRO_BETTER):
             item.add_marker(pytest.mark.skip(reason='roadrunner_nitro does better than libroadrunner here'))
-        for k, why in _KNOWN.items():
-            if item.nodeid.endswith(k):
-                item.add_marker(pytest.mark.xfail(reason=why, strict=True))
         if any(item.nodeid.endswith(k) for k in _SWIG_DETAIL):
             item.add_marker(pytest.mark.skip(reason='tests a SWIG implementation detail'))
 

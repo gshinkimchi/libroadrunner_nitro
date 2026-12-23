@@ -7,7 +7,7 @@ pub(super) const BDF_MAX: usize = 5;
 // alpha_k = (1 - kappa_k) gamma_k, error constant kappa_k gamma_k + 1/(k+1)
 pub(super) const BDF_GAMMA: [f64; 6] = [0.0, 1.0, 1.5, 1.8333333333333333, 2.0833333333333335, 2.283333333333333];
 pub(super) const BDF_ALPHA: [f64; 6] = [0.0, 1.185, 1.6666666666666667, 1.9842166666666667, 2.1697916666666672, 2.283333333333333];
-const BDF_ERR: [f64; 6] = [1.0, 0.315, 0.16666666666666666, 0.09911666666666669, 0.11354166666666667, 0.16666666666666666];
+pub(super) const BDF_ERR: [f64; 6] = [1.0, 0.315, 0.16666666666666666, 0.09911666666666669, 0.11354166666666667, 0.16666666666666666];
 
 /// R(order, factor) of scipy's BDF: re-interpolates differences to step size h * factor.
 fn bdf_r(order: usize, factor: f64) -> [[f64; 6]; 6] {
@@ -35,7 +35,7 @@ pub(super) fn bdf_change(d: &mut [f64], tmp: &mut [f64], nx: usize, order: usize
 }
 
 #[inline]
-fn rms(n: usize, f: impl Fn(usize) -> f64) -> f64 { ((0..n).map(|i| f(i).powi(2)).sum::<f64>() / n.max(1) as f64).sqrt() }
+pub(super) fn rms(n: usize, f: impl Fn(usize) -> f64) -> f64 { ((0..n).map(|i| f(i).powi(2)).sum::<f64>() / n.max(1) as f64).sqrt() }
 
 /// simulate uses BDF below this relative tolerance, Rodas4 otherwise. BDF is 1.0-4.8x faster from
 /// rtol 1e-5 down (roadrunner's default is 1e-6) with roadrunner-level error; Rodas4 wins on small
@@ -301,7 +301,17 @@ impl Model {
                 *neq = 0;
                 continue;
             }
-            let en = rms(nx, |i| BDF_ERR[k] * dd[i] * wt[i]);
+            let mut en = rms(nx, |i| BDF_ERR[k] * dd[i] * wt[i]);
+            let (ey, mut es) = (en, 0.0);
+            // sensitivities: the same step for every direction, with the Jacobian at the new point; they take part in
+            // the error test (SensState::errcon)
+            if let Some(st) = sens.as_deref_mut().filter(|_| en <= 1.0) {
+                self.full_at_solver(hist, rf, v, ev, yn, tn);
+                match self.sens_solve(st, ev, &rr[nx..nx + np], yn, tn, c, k, rtol, atol, asc) {
+                    Some(e) => { en = en.max(e); es = e }
+                    None => st.failed = true,
+                }
+            }
             if en > 1.0 { // CVODE: h ratio from the error with bias 6, in [0.1, 0.2 after 2 failures]
                 w_stats[2] += 1;
                 nef += 1;
@@ -316,7 +326,9 @@ impl Model {
                 *neq = 0;
                 continue;
             }
-            break (tn, en);
+            // for the next step size, with its bias of 6: the guard on the sensitivities (no errcon) without a bias, so
+            // that it shortens no step that would pass
+            break (tn, ey.max(es * sens.as_deref().map_or(0.0, |st| st.bias())));
         };
         let k = *order;
         w_stats[0] += 1;
@@ -331,18 +343,16 @@ impl Model {
             let (a, b) = d.split_at_mut((j + 1) * nx);
             for (x, &y) in a[j * nx..].iter_mut().zip(&b[..nx]) { *x += y; }
         }
-        // sensitivities: the same step for every direction, with the Jacobian at the accepted point
-        if let Some(st) = sens.as_deref_mut() {
-            self.full_at_solver(hist, rf, v, ev, y, ynew_t);
-            if !self.sens_step(st, ev, &rr[nx..nx + np], y, ynew_t, *h / BDF_ALPHA[k], k) { st.failed = true; }
-        }
+        if let Some(st) = sens.as_deref_mut() { st.accept(nx, k); }
         if std::mem::replace(defer, false) { return Some(ynew_t); } // no growth right after an error failure
         // CVODE's step/order choice: h ratios at orders k-1, k, k+1 with error biases 6, 6, 10
         let eta = |e: f64, q: usize, bias: f64| 1.0 / ((bias * e).powf(1.0 / q as f64) + 1e-6);
         let (mut fac, mut nk) = (eta(err_norm, k + 1, 6.0), k);
         if *neq >= k + 1 {
-            let em = if k > 1 { let e = BDF_ERR[k - 1]; eta(rms(nx, |i| e * d[k * nx + i] * wt[i]), k, 6.0) } else { 0.0 };
-            let ep = if k < max_order { let e = BDF_ERR[k + 1]; eta(rms(nx, |i| e * d[(k + 2) * nx + i] * wt[i]), k + 2, 10.0) } else { 0.0 };
+            // the error of difference j, the sensitivities' included
+            let err = |j: usize, e: f64| rms(nx, |i| e * d[j * nx + i] * wt[i]).max(sens.as_deref().map_or(0.0, |st| st.bias() * st.err(nx, j, e)));
+            let em = if k > 1 { eta(err(k, BDF_ERR[k - 1]), k, 6.0) } else { 0.0 };
+            let ep = if k < max_order { eta(err(k + 2, BDF_ERR[k + 1]), k + 2, 10.0) } else { 0.0 };
             if em > fac && em >= ep { (fac, nk) = (em, k - 1) } else if ep > fac { (fac, nk) = (ep, k + 1) }
         }
         if fac < 1.5 { return Some(ynew_t); } // small gain: keep h and order (and the LU)

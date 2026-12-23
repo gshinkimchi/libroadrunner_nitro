@@ -37,6 +37,7 @@ extern "C" fn sinh(a: f64) -> f64 { a.sinh() }
 extern "C" fn cosh(a: f64) -> f64 { a.cosh() }
 extern "C" fn tanh(a: f64) -> f64 { a.tanh() }
 extern "C" fn fact(a: f64) -> f64 { crate::expr::factorial(a) }
+extern "C" fn dfact(a: f64) -> f64 { crate::expr::dfactorial(a) }
 extern "C" fn rnd(k: f64, a: f64, b: f64, c: f64, d: f64) -> f64 { crate::rand::draw(k as u8, a, b, c, d) }
 
 /// Tapes longer than this stay interpreted. Every temporary is an SSA value, so a long tape spills most of them and
@@ -123,6 +124,7 @@ pub fn compile(ins: &[(u32, Op)], outs: &[u32], nregs: usize) -> Option<Jit> {
                 Cosh(a) => call!(cosh as extern "C" fn(f64) -> f64, a),
                 Tanh(a) => call!(tanh as extern "C" fn(f64) -> f64, a),
                 Fact(a) => call!(fact as extern "C" fn(f64) -> f64, a),
+                DFact(a) => call!(dfact as extern "C" fn(f64) -> f64, a),
                 Rand(k, _, x, y, lo, hi) => {
                     let kc = b.ins().f64const(k as f64);
                     let args = [kc, r(&mut b, x), r(&mut b, y), r(&mut b, lo), r(&mut b, hi)];

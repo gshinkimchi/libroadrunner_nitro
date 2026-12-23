@@ -1,6 +1,7 @@
-//! Benchmark: the same tape interpreted and compiled (Cranelift), on real models. Opt-in:
+//! The same tape interpreted and compiled (Cranelift), on real models: the answers must agree to the last bit. Also a
+//! benchmark of the two; each is timed for RRN_BENCH_MS (default 5, enough for the check), so to measure:
 //!
-//!     cargo test --release tape_bench -- --ignored --nocapture
+//!     RRN_BENCH_MS=300 cargo test --release --lib tape_bench -- --nocapture --test-threads=1
 //!
 //! For each model, the solvers' main tape (all reaction rates and every nonzero Jacobian entry) is evaluated
 //! by the interpreter and by the compiled code from identical registers, and the compile time is measured.
@@ -51,9 +52,8 @@ fn models() -> Vec<(String, String)> {
 }
 
 #[test]
-#[ignore]
 fn tape_bench() {
-    let min = Duration::from_millis(300);
+    let min = Duration::from_millis(std::env::var("RRN_BENCH_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(5));
     println!("\n{:<28} {:>7} {:>11} {:>11} {:>8} {:>11} {:>11}", "model", "instr", "interp ns", "native ns",
              "speedup", "compile ms", "break-even");
     let mut speedups = vec![];
@@ -82,9 +82,11 @@ fn tape_bench() {
         // evaluations after which compiling has paid for itself
         let even = if ti > tn { format!("{:.0}", compile_s * 1e9 / (ti - tn)) } else { "never".into() };
         speedups.push(ti / tn);
-        println!("{:<28} {:>7} {:>11.0} {:>11.0} {:>7.1}x {:>11.2} {:>11}{}", name, t.ins.len(), ti, tn, ti / tn,
-                 compile_s * 1e3, even, if same { "" } else { "  (results differ in the last bit)" });
+        println!("{:<28} {:>7} {:>11.0} {:>11.0} {:>7.1}x {:>11.2} {:>11}", name, t.ins.len(), ti, tn, ti / tn,
+                 compile_s * 1e3, even);
+        assert!(same, "{name}: compiled and interpreted results differ");
     }
+    assert!(!speedups.is_empty(), "no model ran");
     speedups.sort_by(|a, b| a.partial_cmp(b).unwrap());
     if !speedups.is_empty() {
         println!("\ncompiled vs interpreted: median {:.1}x, range {:.1}x - {:.1}x over {} tapes", speedups[speedups.len() / 2],
@@ -93,15 +95,14 @@ fn tape_bench() {
 }
 
 /// Item 5 of the parameter-estimation spec, stage 2: are any tapes longer than the native-code limit
-/// (jit::MAX_JIT_INS), so that they run interpreted? Opt-in:
+/// (jit::MAX_JIT_INS), so that they run interpreted? None of the models here may be. The sizes, printed:
 ///
-///     RRN_TAPE_DIRS="tests/models/biomodels;tests/models/bigmodel" cargo test --release tape_sizes -- --ignored --nocapture
+///     RRN_TAPE_DIRS="tests/models/biomodels;tests/models/bigmodel" cargo test --release --lib tape_sizes -- --nocapture
 ///
 /// For every .xml / .ant model under the folders (';'-separated, searched recursively): the instructions of the
 /// rates tape, the full tape (rates and Jacobian), the aux tape (rules, outputs), and for fitting with every
 /// parameter estimated, the sensitivity derivative tape and the switch tape.
 #[test]
-#[ignore]
 fn tape_sizes() {
     use crate::jit::MAX_JIT_INS;
     fn files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -147,4 +148,6 @@ fn tape_sizes() {
     for k in 0..5 {
         println!("{:7}: {} over the limit; largest {} ({})", names[k], over[k], biggest[k].0, biggest[k].1);
     }
+    assert!(loaded > 0, "no model loaded");
+    assert_eq!(over, [0; 5], "tapes over the limit");
 }

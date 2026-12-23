@@ -297,6 +297,7 @@ impl RoadRunner {
         edit.initial.entry((s.rx, s.reactant, s.pos)).or_insert(initial);
         if let Some(i) = s.id.as_ref().and_then(|id| core.kpos.get(id)) { core.x[*i] = value; }
         self.c = Some(core);
+        self.reseed_model();
         Ok(1)
     }
 
@@ -304,6 +305,7 @@ impl RoadRunner {
         if self.core()?.stoich_edit.is_some() {
             let src = self.core()?.src.clone();
             self.c = Some(self.build(&src, None, Carry::Stoich)?);
+            self.reseed_model();
         }
         Ok(())
     }

@@ -26,7 +26,7 @@ pub use sel::{parse as parse_selection, Sel};
 pub use settings::{Solver, Value, INTEGRATORS, STEADY_STATE_SOLVERS};
 
 use crate::model::{Ctl, Key, Model, Rows, Work};
-use crate::sbml::Info;
+use crate::sbml::{read_doc, Info};
 use crate::sens::RateDerivs;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -155,19 +155,24 @@ fn eval(src: &str, get: &mut dyn FnMut(&str) -> Option<f64>) -> Result<f64, Stri
 }
 
 impl Core {
-    fn new(m: Model, info: Info, nss: bool, text: &str) -> Result<Core, String> {
+    fn new(m: Model, info: Info, nss: bool, doc: &sbml_io::Document) -> Result<Core, String> {
         let [fids, bids, gids, cids, rids] = &info.ids;
+        let index = |v: &[String]| v.iter().enumerate().map(|(i, k)| (k.clone(), i)).collect::<HashMap<String, usize>>();
+        let (fset, state_of) = (index(fids), index(&m.state_ids));
         let known = |k: &String| m.resolve(std::slice::from_ref(k)).is_ok();
         let mut keys: Vec<String> = gids.iter().chain(cids).chain(bids).filter(|k| known(k)).cloned().collect();
         // states in none of roadrunner's groups (e.g. a species reference with a rate rule)
-        let extra: Vec<String> = m.state_ids.iter().filter(|k| !keys.contains(k) && !fids.contains(k)).cloned().collect();
+        let have: HashSet<&String> = keys.iter().collect();
+        let extra: Vec<String> = m.state_ids.iter().filter(|k| !have.contains(k) && !fset.contains_key(*k)).cloned().collect();
         keys.extend(extra);
         keys.extend(fids.iter().filter(|k| known(k)).cloned());
         let outs: HashSet<&String> = m.outputs.iter().map(|o| &o.0).collect();
-        if !m.state_ids.iter().all(|s| keys.contains(s)) || !info.ids.iter().flatten().all(|k| outs.contains(k)) {
+        let kpos = index(&keys);
+        if !m.state_ids.iter().all(|s| kpos.contains_key(s)) || !info.ids.iter().flatten().all(|k| outs.contains(k)) {
             return Err("not all of the model is in the engine model".into());
         }
-        let rx: Vec<usize> = rids.iter().map(|r| m.reactions.iter().position(|x| x == r))
+        let rx_of = index(&m.reactions);
+        let rx: Vec<usize> = rids.iter().map(|r| rx_of.get(r).copied())
             .collect::<Option<_>>().filter(|v: &Vec<usize>| v.len() == m.reactions.len()).ok_or("reactions differ from the engine model")?;
         let kres = m.resolve(&keys)?;
         let xo = m.output_regs(&keys)?;
@@ -176,42 +181,44 @@ impl Core {
         m.load(&mut q, &[], &[]);
         let mut x0 = vec![0.0; keys.len()];
         m.record(&mut q, 0.0, &xo, &mut x0);
-        let kpos: HashMap<String, usize> = keys.iter().enumerate().map(|(i, k)| (k.clone(), i)).collect();
-        let tgt: Vec<usize> = keys.iter().enumerate().filter(|(_, k)| fids.contains(k) || info.rate_rule_ids.contains(k)).map(|(i, _)| i).collect();
+        let tgt: Vec<usize> = keys.iter().enumerate().filter(|(_, k)| fset.contains_key(*k) || info.rate_rule_ids.contains(k)).map(|(i, _)| i).collect();
         // reset() re-evaluates initial assignments of the targets over species, compartments and
         // rule-free parameters with constant compartments (as the lazy Python path); else stored values
         let ias: HashMap<&String, &String> = info.ia.iter().map(|(k, v)| (k, v)).collect();
-        let plain_p: HashSet<&String> = gids.iter().filter(|g| !info.rule_vars.contains(g)).collect();
+        let ruled: HashSet<&String> = info.rule_vars.iter().collect();
+        let plain_p: HashSet<&String> = gids.iter().filter(|g| !ruled.contains(g)).collect();
         let mut ok = !cids.iter().any(|c| info.changing.contains(c) || ias.contains_key(c));
         let mut ia = vec![];
         for &j in &tgt {
             if let Some(f) = ias.get(&keys[j]) {
-                ok = ok && names_of(f).is_some_and(|n| n.iter().all(|x| fids.contains(x) || cids.contains(x) || plain_p.contains(x)));
+                ok = ok && names_of(f).is_some_and(|n| n.iter().all(|x| fset.contains_key(x) || cids.contains(x) || plain_p.contains(x)));
                 ia.push((keys[j].clone(), f.to_string()));
             }
         }
         let cconst = fids.iter().filter(|s| !info.general.contains(*s)).map(|s| info.comp_of[s].clone()).collect();
-        let sp: Vec<Option<usize>> = fids.iter().map(|s| m.state_ids.iter().position(|x| x == s)).collect();
+        let sp: Vec<Option<usize>> = fids.iter().map(|s| state_of.get(s).copied()).collect();
         // assignment-rule species are not states: zero rows/columns in Jacobians and MCA (as roadrunner)
-        let plain = fids.iter().all(|s| !info.general.contains(s) && (m.species.contains(s) || !m.state_ids.contains(s)));
-        let doc = read_doc(text)?;
-        let (mut ls_rows, mut ls_n) = (vec![], vec![]);
+        // (the first states are the species)
+        let plain = fids.iter().all(|s| !info.general.contains(s) && state_of.get(s).is_none_or(|&i| i < m.ns));
+        let (mut ls_rows, mut ls_n, mut ls_nr) = (vec![], vec![], 0);
         if let Some(sm) = &doc.model {
             ls_rows = sm.species.iter().filter(|s| s.boundary_condition != Some(true)).map(|s| s.id.clone()).collect();
             // the engine's reactions only: a fast reaction is none (its columns had no name in the matrices)
-            let rs: Vec<_> = sm.reactions.iter().filter(|r| info.ids[4].contains(&r.id)).collect();
+            let rs: Vec<_> = sm.reactions.iter().filter(|r| rx_of.contains_key(&r.id)).collect();
             let nr = rs.len();
+            ls_nr = nr;
+            let mut row_of: HashMap<&str, usize> = HashMap::new();
+            for (i, s) in ls_rows.iter().enumerate() { row_of.entry(s).or_insert(i); }
             ls_n = vec![0.0; ls_rows.len() * nr];
             for (j, r) in rs.iter().enumerate() {
                 for (sg, l) in [(-1.0, &r.reactants), (1.0, &r.products)] {
                     for sr in l {
-                        if let Some(i) = ls_rows.iter().position(|x| *x == sr.species) { ls_n[i * nr + j] += sg * sr.stoichiometry.unwrap_or(1.0); }
+                        if let Some(&i) = row_of.get(sr.species.as_str()) { ls_n[i * nr + j] += sg * sr.stoichiometry.unwrap_or(1.0); }
                     }
                 }
             }
         }
-        let ls_nr = doc.model.as_ref().map_or(0, |m| m.reactions.iter().filter(|r| info.ids[4].contains(&r.id)).count());
-        let rule_init = doc.model.iter().flat_map(|sm| sm.species.iter().filter(|s| fids.contains(&s.id) && info.rule_vars.contains(&s.id)).map(|s| {
+        let rule_init = doc.model.iter().flat_map(|sm| sm.species.iter().filter(|s| fset.contains_key(&s.id) && ruled.contains(&s.id)).map(|s| {
             let v = sm.compartments.iter().find(|c| c.id == s.compartment).and_then(|c| c.size).unwrap_or(1.0);
             (s.id.clone(), s.initial_concentration.or(s.initial_amount.map(|a| a / v)).unwrap_or(0.0))
         })).collect();
@@ -449,22 +456,14 @@ impl Core {
     }
 }
 
-/// Engine model + info from SBML text; `sizes` override compartment sizes.
-fn compile(text: &str, base: Option<&Path>, sizes: &[(String, f64)]) -> Result<(Model, Info, String), String> {
-    let mut t = if crate::sbml::comp::is_comp_document(text) { crate::sbml::comp::flatten(text, base)? } else { text.to_string() };
-    if !sizes.is_empty() {
-        let mut doc = read_doc(&t)?;
-        for c in doc.model.as_mut().map_or(&mut vec![], |m| &mut m.compartments) {
-            if let Some((_, v)) = sizes.iter().find(|s| s.0 == c.id) { c.size = Some(*v); }
-        }
-        t = sbml_io::write(&doc);
+/// Engine model, info and the (flattened) document from SBML text; `sizes` override compartment sizes.
+fn compile(text: &str, base: Option<&Path>, sizes: &[(String, f64)]) -> Result<(Model, Info, sbml_io::Document), String> {
+    let mut doc = if crate::sbml::comp::is_comp_document(text) { read_doc(&crate::sbml::comp::flatten(text, base)?)? } else { read_doc(text)? };
+    for c in doc.model.as_mut().map_or(&mut vec![], |m| &mut m.compartments) {
+        if let Some((_, v)) = sizes.iter().find(|s| s.0 == c.id) { c.size = Some(*v); }
     }
-    let (m, i) = crate::sbml::from_sbml(&t).map_err(|e| e.to_string())?;
-    Ok((m, i, t))
-}
-
-fn read_doc(t: &str) -> Result<sbml_io::Document, String> {
-    sbml_io::read(t).map(|r| r.document).map_err(|e| format!("SBML errors: {}", e.iter().map(|d| d.to_string()).collect::<Vec<_>>().join("; ")))
+    let (m, i) = crate::sbml::from_doc(&doc).map_err(|e| e.to_string())?;
+    Ok((m, i, doc))
 }
 
 /// What a recompile carries from the loaded model into the new one (RoadRunner::build).
@@ -556,12 +555,12 @@ impl RoadRunner {
         let edited = old.and_then(|c| c.stoich_edit.as_ref()).filter(|e| carry == Carry::Regen && e.source == src);
         let text = runtime.or(edited.map(|e| e.runtime.as_str())).unwrap_or(src);
         let compile1 = |sizes: &[(String, f64)]| -> Result<Core, String> {
-            let (m, info, text) = compile(text, self.base.as_deref(), sizes)?;
+            let (m, info, doc) = compile(text, self.base.as_deref(), sizes)?;
             let nss = match old {
                 Some(o) if carry == Carry::Stoich => o.nss,
                 _ => src.contains("symbols/time") || info.n_events > 0,
             };
-            Core::new(m, info, nss, &text)
+            Core::new(m, info, nss, &doc)
         };
         let mut c = compile1(&[])?;
         if let Some(o) = old {
