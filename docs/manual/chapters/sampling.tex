@@ -847,7 +847,9 @@ six largest: Zhao (28 parameters), Brannmark (22), Schwen (30), Elowitz (21, an 
 oscillator); the bootstrap took from a fraction of a second to 4.3 hours (Schwen). Metropolis converged on most
 problems, in times from a second to 4 hours, but on four it did not converge at all: Oliveira (12 parameters) in 45
 hours, Okuonghae (16) in 35, and Elowitz (21) and Borghans (23) in 80, against minutes to three hours for their
-profiles. Its cost follows neither the size of the model nor how many parameters the data leave
+profiles. Profiles were the faster by a wide margin: in the median Metropolis took about 20 times as long, at least
+10 times as long on 12 of the 20 problems, and on the four above it gave no answer at all. It was the faster on two,
+Laske (3 minutes against 13 for the profiles) and Schwen (57 against 87), and within 3 to 8 times on four more. Its cost follows neither the size of the model nor how many parameters the data leave
 undetermined: Schwen, with 30 parameters, 17 of them undetermined, converged after 1.7 million iterations (under an
 hour), while Oliveira, with 12, had not after 337 million; Fujita (19 parameters), Fiedler (22) and Zhao (28)
 converged in 2.5, 1.1 and 2.1 hours. Profiles and the bootstrap always finished, in times set by the number of parameters and the cost of a
