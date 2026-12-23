@@ -1,0 +1,158 @@
+# Adjoint sensitivities: design
+
+Status: proposal, for review. Nothing here is implemented yet. Date: 2026-12-23.
+
+## Why
+
+Larger models will be the norm. Today every gradient integrates forward sensitivities: one extra copy of the
+model per estimated parameter, so the cost of a gradient grows with the number of parameters. Measured on
+Smith_BMCSystBiol2013 (133 species, 367 reactions, 3 events, 25 estimated parameters, 62 measurements in 35
+conditions; one core, at the best fit):
+
+| | Time |
+|---|---|
+| objective (all 35 conditions) | 0.42 s |
+| gradient, 1 free parameter | 2.5 s |
+| gradient, 25 free parameters | 10.5 s (2.1 s fixed + 0.33 s per parameter) |
+
+The forward sensitivities are already efficient (less than one simulation per parameter, the staggered direct
+method as CVODES). The cost is structural: 25 parameters, 25 copies. An adjoint gradient costs one forward
+simulation plus one backward one, independent of the number of parameters: roughly 3 to 5 simulations, here
+about 1.5 to 2 s instead of 10.5.
+
+Two limits on that gain, both measured on Smith (3 starts near the best fit, `benchmarks` scratch runs on Theo):
+
+- An adjoint gives the gradient of the objective, not the Jacobian of the residuals. Trust-region least squares and
+  Levenberg-Marquardt need the Jacobian (62 x 25 here); adjoints would need one backward run per residual, no
+  saving. Adjoints pair with L-BFGS-B (and NUTS, Laplace's gradient checks).
+- L-BFGS-B took 82 to 186 steps where trust-region took 34 to 74, and ended slightly worse (20922.24 to .34 against
+  .15). So on Smith the net gain would be about 2x, not 5x. The gain grows with the number of parameters: at 100
+  parameters forward costs about 4 times Smith's per step, adjoint about the same.
+
+## Step 0, first and cheap: no sensitivities for parameters outside the dynamics
+
+Every free parameter gets a forward sensitivity direction today, including those that only enter observables or
+noise models (PEtab scale factors, offsets, sigmas). Their state sensitivities are identically zero, but each
+direction still costs its linear solve and Jacobian product at every step. Smith has 9 such scale factors
+(`sc_*`, in `observables.tsv` only):
+
+| Free parameters | Gradient |
+|---|---|
+| the 16 kinetic only | 7.5 s |
+| all 25 | 10.5 s |
+
+So 29% of Smith's gradient (3.0 s of 10.5) is spent on zero directions. The fix is independent of adjoints and
+helps every optimizer, the profiles and the bootstrap:
+
+- When the problem is built, mark a free parameter dynamic if it can reach the model: it maps to a model parameter
+  (`dir_ks`), or to an initial value or a pre-equilibration value through `pre_values`. The others are static.
+- Integrate `nd = n_dynamic` directions (`sens_state(.., nd)`), with a map from free index to direction (or none).
+- In the observable derivatives (`condition`, the `sv.out[(ti * nf + f) * nx + l]` reads), a static parameter's
+  state sensitivity is zero; its direct terms (observable, noise, placeholders) are unchanged.
+- Test: gradient identical to today's to the last bit on the collection gate (the zero directions contribute exact
+  zeros), and Smith's gradient at about 7.5 s.
+
+Estimated work: a day or two. Recommended before anything below.
+
+## The adjoint method
+
+For one condition, states x(t), parameters p, dx/dt = f(x, p, t), x(t0) = x0(p), and an objective that is a sum over
+measurement times t_k of terms g_k(x(t_k), p) (the negative log-likelihood's data terms). The adjoint lambda(t)
+solves, backwards from the last measurement time to t0,
+
+    d lambda / dt = -J(x(t), p, t)^T lambda,      J = df/dx,
+
+with a jump at each measurement time, lambda(t_k-) = lambda(t_k+) + (dg_k/dx)^T, and lambda = 0 after the last.
+The gradient is then
+
+    dG/dp = sum_k dg_k/dp  +  integral_{t0}^{T} lambda^T (df/dp) dt  +  lambda(t0)^T dx0/dp.
+
+The integral is a quadrature carried alongside the backward run (one accumulator per parameter, cheap: a
+vector-matrix product per step, no linear solves). The cost per condition: the forward run (stored), one backward
+run of a linear system of size nx, and the quadrature.
+
+What the engine already has, and can reuse:
+
+- `full_at_solver`: the Jacobian entries J at a point (and df/dp through the sensitivity tape, `sens_b`).
+- BDF with a sparse LU (`factor`, `sparse_solve`) of (1/c) I - J.
+- The direct derivative terms of observables and noise (`obs_d` in `condition`): the same dg_k/dx and dg_k/dp.
+- Pre-equilibration and steady states with the implicit function theorem (`steady_state_sens`).
+
+What is new:
+
+1. **A transposed sparse solve.** The backward BDF solves ((1/c) I - J)^T. `sparse_solve` has no transposed form; add
+   `sparse_solve_t` on the same LU (pivots and factors), or factor J^T directly (same pattern, transposed).
+2. **The forward solution, available backwards.** The backward run needs x(t) at its own step times. Phase 1: store
+   every accepted forward step (state and rates) and interpolate with cubic Hermite, as CVODES's adjoint module does.
+   Memory: nx x steps x conditions doubles; for Smith about 133 x (a few thousand) x 35, tens of MB. Phase 2 if large
+   models need it: checkpoints every N steps and recomputation between them.
+3. **A backward integrator.** BDF on the linear adjoint system with the stored J (re-evaluated at the interpolated
+   state, or stored per step), the jumps at measurement times as restarts (order 1, as at events today), the
+   quadrature accumulated per step.
+4. **Events.** Phase 2a: events at fixed times (the trigger depends on time only), which Smith's are: the
+   adjoint jumps by the transpose of the state reset's Jacobian at the event time. Phase 2b: state-triggered
+   events, whose times depend on p: the extra terms of the event-time sensitivity (as AMICI, Froehlich et al. 2017).
+   Until 2b, a problem with state-triggered events keeps forward sensitivities.
+5. **Pre-equilibration and steady-state measurements.** At a steady state the adjoint is one linear solve,
+   J^T lambda = -(dg/dx)^T (AMICI's steady-state adjoint), with the same fallback as now (integrate when Newton
+   fails). The initial condition then carries lambda(t0) into the pre-equilibration's steady state the same way.
+6. **Parameters assigned by events, delays, algebraic rules**: kept on forward sensitivities at first; refused for
+   adjoint with a clear message, as forward sensitivities refuse what they cannot do.
+
+## Interfaces
+
+- `Problem` gains a choice of how gradients are computed: `'forward'`, `'adjoint'` or `'auto'` (default). `'auto'`
+  starts as `'forward'`; once the timing study below has found the crossover, it picks adjoint for gradients of the
+  objective above that number of dynamic parameters.
+- The residual Jacobian (trust-region, Levenberg-Marquardt, Fisher, prediction bands) always uses forward
+  sensitivities.
+- The optimizers: `method='auto'` stays trust-region for least-squares problems until the study shows L-BFGS-B with
+  adjoints winning on models of some size; then `'auto'` can switch by size. Users can choose either explicitly.
+- Memory: the current refusal of problems that would need more than 8 GiB of forward-sensitivity workspace
+  (`problem.rs`, "problems this size need adjoint sensitivities") becomes a switch to adjoint where it applies.
+  Froehlich_CellSystems2018, deferred from the collection gate for this reason, becomes the large test case.
+- C API: `fitSetOption(o, "gradient", "adjoint")`.
+
+## Validation
+
+1. Against forward sensitivities, which match AMICI to about 1e-7 on the collection: adjoint gradients of every
+   problem the phase supports, at the nominal parameters and away from them, to the integration tolerance.
+2. Against finite differences off the optimum (as the gate does now).
+3. Against AMICI's adjoint gradients where AMICI provides them.
+4. Fits: L-BFGS-B with adjoint gradients must reach the same optima as with forward gradients (gradient error can
+   upset its line search).
+
+## Timing study
+
+Smith and the largest problems of the collection: time per gradient (forward vs adjoint), and time and final
+objective of fits from the same starts with trust-region (forward) and L-BFGS-B (adjoint). The result sets
+`'auto'`'s crossover and goes into the manual's section "When a run takes too long".
+
+## Plan and effort
+
+| Step | Work | Gain |
+|---|---|---|
+| 0. Static parameters without directions | 1-2 days | Smith 29% per gradient; any problem with scales, offsets or sigmas |
+| 1. Transposed solve, stored forward run, backward BDF, quadrature; no events, no pre-equilibration | 1-2 weeks | adjoint gradients for event-free problems |
+| 2a. Events at fixed times | days | Smith |
+| 3. Pre-equilibration and steady-state measurements | days | many collection problems |
+| 4. Timing study, `'auto'` | days | the default chosen on evidence |
+| 2b. State-triggered events | 1-2 weeks | the rest of the collection |
+| 5. Checkpointing | if memory requires | the largest models |
+
+## Risks
+
+- **Gradient accuracy.** Interpolated forward states and a separately controlled backward error make adjoint
+  gradients less exact than forward ones; L-BFGS-B's line search notices. Tolerances for the backward run may need
+  to be tighter than the forward run's.
+- **Stiff adjoints.** The adjoint system is as stiff as the model; BDF handles it, but its step control is new code.
+- **Events** are where adjoint codes are hardest to get right; phase 2b is the riskiest step.
+- **The gain may be smaller than hoped** where L-BFGS-B needs many more steps than trust-region, as on Smith; the
+  timing study decides, and forward sensitivities stay.
+
+## Alternative kept in view
+
+A matrix-free trust-region method (Steihaug conjugate gradients on the Gauss-Newton system) needs only products
+J v (one forward directional sensitivity) and J^T u (one adjoint run) per inner iteration. It keeps least-squares
+convergence (few outer steps) at a per-iteration cost independent of the number of parameters. Worth comparing in
+the timing study once adjoints exist.
