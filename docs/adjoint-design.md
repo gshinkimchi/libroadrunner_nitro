@@ -2,6 +2,14 @@
 
 Status: proposal, for review. Step 0 is implemented; the adjoint steps are not. Date: 2026-12-23.
 
+## Goal
+
+Success is faster uncertainty estimation for larger models: profiles and the bootstrap of a large model giving
+the same intervals in clearly less time than today. Both refit the model many times from near the best fit,
+today with trust-region least squares and forward sensitivities. Adjoints help only through a gradient-based
+method that needs no Jacobian, L-BFGS-B, so the test is profiles and bootstraps refitted with L-BFGS-B and
+adjoint gradients against the present default, on the largest collection problems.
+
 ## Why
 
 Larger models will be the norm. Today every gradient integrates forward sensitivities: one extra copy of the
@@ -118,18 +126,29 @@ What is new:
 
 ## Validation
 
-1. Against forward sensitivities, which match AMICI to about 1e-7 on the collection: adjoint gradients of every
-   problem the phase supports, at the nominal parameters and away from them, to the integration tolerance.
+AMICI is not available here (too hard to install), so the references are the engine's own:
+
+1. Against forward sensitivities, which already matched AMICI's simulations and objectives on the collection
+   (stage 4 gate, `benchmarks/results`): adjoint gradients of every problem the phase supports, at the nominal
+   parameters and away from them, to the integration tolerance (`grad_all.py`-style before/after runs).
 2. Against finite differences off the optimum (as the gate does now).
-3. Against AMICI's adjoint gradients where AMICI provides them.
-4. Fits: L-BFGS-B with adjoint gradients must reach the same optima as with forward gradients (gradient error can
-   upset its line search).
+3. Fits, profiles and bootstraps: L-BFGS-B with adjoint gradients must reach the same optima and give the same
+   intervals as with forward gradients (gradient error can upset its line search).
 
-## Timing study
+## Timing study, and the test of success
 
-Smith and the largest problems of the collection: time per gradient (forward vs adjoint), and time and final
-objective of fits from the same starts with trust-region (forward) and L-BFGS-B (adjoint). The result sets
-`'auto'`'s crossover and goes into the manual's section "When a run takes too long".
+On the largest problems the phase supports (Raimundez 136 free parameters, Bachmann 113, Lucarelli 84, Beer 72,
+Isensee 46, Smith 25, and Lang 294 once its features are covered):
+
+1. time per gradient, forward against adjoint;
+2. profiles of every parameter, and a bootstrap (200 replicates), refitted with trust-region and forward
+   sensitivities (today's default) and with L-BFGS-B and adjoint gradients: total time, and the intervals.
+
+Success: the second is clearly faster on the large problems with the same intervals (verdicts equal, ends within
+a few per cent). Profile refits start next to the previous point and need few steps, which may favour L-BFGS-B
+more than full fits do; the study will show. The result sets `'auto'`'s crossover (by number of dynamic
+parameters) for the profiles' and the bootstrap's refits, and goes into the manual's section "When a run takes
+too long".
 
 ## Plan and effort
 
