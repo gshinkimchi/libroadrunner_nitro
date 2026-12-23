@@ -1023,3 +1023,133 @@ Bootstrap & seconds to a few hours & a check of the profile intervals; predictio
 
 \paragraph{Further reading.} \citet{gelman2013} for Bayesian analysis in general; \citet{betancourt2017} for
 Hamiltonian Monte Carlo; \citet{ballnus2017} for MCMC on ODE models in systems biology.
+
+\section{When a run takes too long}
+\label{sec:runtime}
+
+Calibrating a model is as much craft as method. No one choice of optimizer, tolerance or number of replicates suits
+every model, and on a large one expect to spend some runs finding the settings that suit it: start with the defaults,
+see where the time goes, and change one thing at a time. This section lists what controls the time of each method
+and what each change costs, measured on the slowest problem of the comparison above, the model of insulin signalling of
+\citet{smith2013}: 133 species, 367 reactions and 6 events, 25 estimated parameters, and 62 measurements in 35
+experimental conditions. On a 12-thread computer its fit of 50 starts took 17 hours, its profiles 9 (after a first
+pass of 5 that found a better point), and its bootstrap of 1000 replicates about 70.
+
+\paragraph{Where the time goes.} Every method is made of local fits, and a local fit is made of steps. One step of the
+default optimizer (trust-region least squares) needs the residuals and their slopes with respect to every parameter,
+which come from one simulation with sensitivities (section~\ref{sec:objective}). On one core:
+\begin{center}
+\footnotesize
+\begin{tabular}{lrl}
+\toprule
+Part of one step & Time & \\
+\midrule
+the simulation of the 133 states, in all 35 conditions & 0.42 s & about 5\% \\
+a Jacobian and its factorization at every integration step & about 1.7 s & about 15\% \\
+the sensitivities to the 25 parameters, 0.33 s each & 8.3 s & about 80\% \\
+the optimizer's own arithmetic (62 residuals, 25 parameters) & under 0.01 s & \\
+\midrule
+one step & 10.5 s & \\
+\bottomrule
+\end{tabular}
+\end{center}
+Each parameter adds a copy of the model to integrate: how each of the 133 states changes with it. Those copies share
+the Jacobian and its factorization at each step, so each costs a little less than a simulation: 25 parameters cost
+about as much as 25 simulations, the same as forward finite differences would, and the result is exact. So the
+sensitivities are where the time goes, but they are not wasted: the cost of a step grows with the number of
+estimated parameters, and that number is the first thing to look at.
+
+A local fit from near the best point took 30 to 75 steps (10 to 20 minutes on one core). Bootstrap replicates
+differed more: 12 of them, fitted side by side, took from 3 to 54 minutes each, 20 in the mean. None had failed; the
+slow ones had travelled furthest from the fit, one parameter by more than a factor of 1000, along directions the
+data do not determine. That is why the bootstrap of a model with undetermined parameters is slow, and why its
+profiles, which name those parameters, are the better first run.
+
+\paragraph{The settings, and what they do.}
+\begin{center}
+\footnotesize
+\begin{tabularx}{\textwidth}{lL{0.27\textwidth}Y}
+\toprule
+Setting & Where & Effect on Smith \\
+\midrule
+estimated parameters & the parameters given to \code{fit\_model} or \code{ModelFitter}; \code{estimate} in a PEtab parameter table
+  & each costs 0.33 s of every 10.5 s step: 12 instead of 25 would take a step to about 6 s \\
+integrator tolerance & \code{p.rtol}, \code{p.atol} (default $10^{-8}$, $10^{-12}$) & $10^{-7}$: 1.3 times faster, the objective
+  changed by 0.0007; $10^{-6}$: 1.9 times faster, changed by 0.02 to 0.04 \\
+optimizer & \code{method=} of \code{fit}, \code{profile} and \code{bootstrap} & trust-region and Levenberg-Marquardt about
+  equal; L-BFGS-B 3.5 times slower (below) \\
+stopping tolerance & \code{ftol=}, \code{xtol=} of \code{fit} (default $10^{-8}$) & $10^{-6}$: 20\% faster, up to 0.5 above the
+  best fit; $10^{-4}$: 5 times faster but 50 to 130 above it \\
+starts & \code{n\_starts} of \code{fit} & proportional: 50 starts took 17 hours \\
+replicates & \code{n} of \code{bootstrap} & proportional: 200 instead of 1000 takes a fifth of the time, with rougher ends
+  to the intervals \\
+starts per replicate & \code{n\_starts} of \code{bootstrap} & about that many times the cost; on Zhao's model 5 starts lost
+  as many replicates as 1 \\
+which profiles & \code{params=} of \code{profile} & profile only the parameters you need \\
+points per profile & \code{max\_points} of \code{profile} (default 100) & caps the cost of a profile that stays open to a bound \\
+time limit & \code{callback} of \code{sample} & the only real control of Metropolis, whose cost cannot be told in advance \\
+threads & \code{threads=} everywhere (section~\ref{sec:performance}) & more cores, more fits at once \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\paragraph{The integrator tolerance} is the cheapest saving: at $10^{-7}$ every simulation and every step is about 1.3
+times faster and the objective moves by less than a thousandth. Looser still, $10^{-6}$ nearly halves the time, but
+the objective then carries an error of a few hundredths, larger than the optimizer's stopping test (a relative change
+of $10^{-8}$, 0.0002 on an objective of 20 922), so the optimizer can spend its saved steps chasing integration noise.
+Loosen the two together, or not at all.
+\begin{lstlisting}[language=Python]
+p = fit.Problem.from_petab('Smith_BMCSystBiol2013/v1/problem.yaml')
+p.rtol, p.atol = 1e-7, 1e-11
+\end{lstlisting}
+
+\paragraph{The stopping tolerance} saves little. From three starts near the best fit:
+\begin{center}
+\footnotesize
+\begin{tabular}{lrrl}
+\toprule
+\code{ftol}, \code{xtol} & Time per fit & Steps & Objective at the end (best 20 922.14) \\
+\midrule
+$10^{-8}$ (default) & 575 to 1173 s & 34 to 74 & 20 922.15 \\
+$10^{-6}$ & 445 to 988 s & 26 to 61 & 20 922.16 to 20 922.61 \\
+$10^{-4}$ & 110 to 190 s & 5 to 10 & 20 973 to 21 056 \\
+\bottomrule
+\end{tabular}
+\end{center}
+Even with the default, the fits came within 0.1 of where they ended only at about 80\% of their time: the time goes
+into getting to the best fit, not into polishing it. $10^{-4}$ stops far short of it, and intervals built on such
+fits would be wrong. \code{profile} and \code{bootstrap} take \code{method=} but not the tolerances, which stay at
+the defaults.
+
+\paragraph{The optimizer.} The same three starts, each at its default tolerances, side by side on one computer:
+\begin{center}
+\footnotesize
+\begin{tabular}{lrrl}
+\toprule
+Method & Three fits & Steps per fit & Objective at the end \\
+\midrule
+trust-region least squares (\code{'trf'}, the default) & 2355 s & 34 to 74 & 20 922.15 \\
+Levenberg-Marquardt (\code{'lm'}) & 2044 s & 29 to 60 & 20 922.14 to 20 922.35 \\
+L-BFGS-B (\code{'lbfgsb'}) & over 8500 s & 82 to 186 & 20 922.24 to 20 922.34 \\
+\bottomrule
+\end{tabular}
+\end{center}
+The two least-squares methods are about equal, each the faster from some starts. L-BFGS-B sees only the gradient of
+the objective, where they see the slope of every residual, so it needs more steps of the same cost and stopped a
+little short (one of its fits was stopped at an hour). It would gain only if its gradient were much cheaper than the
+residuals' slopes, as adjoint sensitivities would make it; they are not available yet. A derivative-free method
+(\code{'nelder-mead'}) needs no sensitivities, but in 25 dimensions it needs thousands of simulations where these
+need tens of steps: try it only on a model whose simulations cannot be differentiated.
+
+\paragraph{Metropolis} has no setting that makes its cost predictable (section~\ref{sec:samplewhich}): give it a time limit, and continue the run if it is close to converging.
+\begin{lstlisting}[language=Python]
+import time
+stop = time.time() + 8 * 3600                     # eight hours
+s = p.sample(n=10_000_000, callback=lambda done, total, acc: time.time() > stop)
+\end{lstlisting}
+
+\paragraph{An order to try them in.} Profile first, and fix (or bound more tightly) the parameters whose profiles
+stay open: the remaining fits, profiles and bootstrap all get cheaper with each one removed. Set the integrator
+tolerance to $10^{-7}$. Run the bootstrap with 200 replicates to see what it says before running 1000, and only if
+its intervals are needed beside the profiles'. Leave the optimizer and its stopping tolerance at their defaults
+unless a trial shows otherwise. Give any sample a time limit.
