@@ -1,6 +1,6 @@
 # Adjoint sensitivities: design
 
-Status: proposal, for review. Nothing here is implemented yet. Date: 2026-12-23.
+Status: proposal, for review. Step 0 is implemented; the adjoint steps are not. Date: 2026-12-23.
 
 ## Why
 
@@ -52,7 +52,10 @@ helps every optimizer, the profiles and the bootstrap:
 - Test: gradient identical to today's to the last bit on the collection gate (the zero directions contribute exact
   zeros), and Smith's gradient at about 7.5 s.
 
-Estimated work: a day or two. Recommended before anything below.
+Done 2026-12-23 (cee150b). Gradients and residual Jacobians of 33 collection problems (all but Chen and
+Froehlich), at the nominal parameters and 0.1 away, bit-identical before and after. One gradient on Theo (16
+threads, single timings): Bachmann (113 free) 0.44 -> 0.06 s, Isensee (46) 0.77 -> 0.25 s, Raimundez (136)
+5.7 -> 2.4 s, Smith (25) 1.7 -> 1.1 s (one core: 10.5 -> 8.4 s), Lang (294) 14.0 -> 11.5 s.
 
 ## The adjoint method
 
