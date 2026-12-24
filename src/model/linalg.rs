@@ -8,19 +8,45 @@ use rayon::prelude::*;
 pub(super) fn conservation(stoich: &[f64], nx: usize, nv: usize, rows: usize, vol: &[f64], nz: &[(u32, u32, f64)],
                 jac: &[(u32, u32)]) -> Cons {
     let tol = 1e-9 * stoich.iter().fold(1.0f64, |m, x| m.max(x.abs()));
-    let used: Vec<bool> = (0..nv).map(|j| nz.iter().any(|e| e.1 as usize == j)).collect();
-    let mut a: Vec<f64> = (0..nv * rows).map(|t| if used[t / rows] { stoich[(t % rows) * nv + t / rows] } else { 0.0 }).collect();
+    let mut used = vec![false; nv];
+    for e in nz { used[e.1 as usize] = true; }
+    // Row reduction of N^T (reactions x states) with partial pivoting, on the nonzeros: a reaction touches a few
+    // states, so nearly every entry stays 0. `col[c]`: the rows that were ever nonzero in column c (repeats allowed);
+    // rows are not moved, `at[p]` is the row at position p and `pos` its inverse.
+    // ponytail: the rows above each pivot are reduced along with those below, which fills them in on models with
+    // thousands of species; back substitution would not, but rounds some reductions differently.
+    let mut a = vec![0.0; nv * rows];
+    let mut col: Vec<Vec<u32>> = vec![vec![]; rows];
+    for c in 0..rows {
+        for (j, &x) in stoich[c * nv..(c + 1) * nv].iter().enumerate() {
+            if x != 0.0 && used[j] { a[j * rows + c] = x; col[c].push(j as u32); }
+        }
+    }
+    let (mut at, mut pos): (Vec<usize>, Vec<usize>) = ((0..nv).collect(), (0..nv).collect());
     let (mut indep, mut dep, mut row) = (vec![], vec![], 0);
     for c in 0..rows {
-        let p = (row..nv).max_by(|&x, &y| a[x * rows + c].abs().total_cmp(&a[y * rows + c].abs()));
+        let mut hit = std::mem::take(&mut col[c]);
+        hit.sort_unstable();
+        hit.dedup();
+        // the largest entry at or below `row`; of equal ones, the last position
+        let p = hit.iter().map(|&r| r as usize).filter(|&r| pos[r] >= row)
+            .max_by(|&x, &y| a[x * rows + c].abs().total_cmp(&a[y * rows + c].abs()).then(pos[x].cmp(&pos[y])));
         match p {
             Some(p) if a[p * rows + c].abs() > tol => {
-                for j in 0..rows { a.swap(row * rows + j, p * rows + j); }
-                let inv = 1.0 / a[row * rows + c];
-                for j in 0..rows { a[row * rows + j] *= inv; }
-                for r in 0..nv {
+                let (q, out) = (pos[p], at[row]);
+                at.swap(row, q);
+                (pos[p], pos[out]) = (row, q);
+                let inv = 1.0 / a[p * rows + c];
+                let prow: Vec<(usize, f64)> = a[p * rows..(p + 1) * rows].iter_mut().enumerate().filter(|(_, x)| **x != 0.0)
+                    .map(|(j, x)| { *x *= inv; (j, *x) }).collect();
+                for r in hit.into_iter().map(|r| r as usize).filter(|&r| r != p) {
                     let m = a[r * rows + c];
-                    if r != row && m != 0.0 { for j in 0..rows { a[r * rows + j] -= m * a[row * rows + j]; } }
+                    if m == 0.0 { continue; }
+                    for &(j, y) in &prow {
+                        let x = &mut a[r * rows + j];
+                        if *x == 0.0 && j > c { col[j].push(r as u32); }
+                        *x -= m * y;
+                    }
                 }
                 indep.push(c);
                 row += 1;
@@ -32,7 +58,7 @@ pub(super) fn conservation(stoich: &[f64], nx: usize, nv: usize, rows: usize, vo
     let mut l0 = vec![0.0; dep.len() * ni];
     for (di, &d) in dep.iter().enumerate() {
         for b in 0..ni {
-            let x = a[b * rows + d];
+            let x = a[at[b] * rows + d];
             l0[di * ni + b] = if x.abs() < 1e-12 { 0.0 } else { x };
         }
     }
@@ -43,11 +69,12 @@ pub(super) fn conservation(stoich: &[f64], nx: usize, nv: usize, rows: usize, vo
     for (b, &i) in indep.iter().enumerate() { pos[i] = Some((true, b)); }
     for (d, &i) in dep.iter().enumerate() { pos[i] = Some((false, d)); }
     let (mut nzr, mut jred) = (vec![], vec![]);
+    let at_rate = by_rate(jac, nv);
     for &(i, j, c) in nz {
         let Some((true, a_)) = pos[i as usize] else { continue };
         nzr.push((a_ as u32, j, c));
-        for (e, &(_, k)) in jac.iter().enumerate().filter(|(_, &(jj, _))| jj == j) {
-            match pos[k as usize] {
+        for e in at_rate[j as usize]..at_rate[j as usize + 1] {
+            match pos[jac[e].1 as usize] {
                 Some((true, b)) => jred.push((a_ as u32 * ni as u32 + b as u32, e as u32, c)),
                 Some((false, d)) => for &(b, l) in &lc[d] { jred.push((a_ as u32 * ni as u32 + b, e as u32, c * l)) },
                 None => {}
@@ -55,6 +82,12 @@ pub(super) fn conservation(stoich: &[f64], nx: usize, nv: usize, rows: usize, vo
         }
     }
     Cons { indep, dep, l0, lc, nzr, jred }
+}
+
+/// Where each rate's entries start in `jac`, whose entries come rate by rate: those of rate j are at[j]..at[j + 1].
+pub(super) fn by_rate(jac: &[(u32, u32)], nv: usize) -> Vec<usize> {
+    debug_assert!(jac.is_sorted_by_key(|e| e.0));
+    (0..=nv).map(|j| jac.partition_point(|e| (e.0 as usize) < j)).collect()
 }
 
 // ---------------------------------------------------------------- block triangular form
@@ -114,6 +147,7 @@ pub(super) fn lu_btf(a: &mut [f64], n: usize, piv: &mut [usize], lo: &mut Vec<(u
     let src = a[..n * n].to_vec();
     for i in 0..n { for j in 0..n { a[i * n + j] = src[ord[i] as usize * n + ord[j] as usize]; } }
     let mut rowp: Vec<usize> = (0..n).collect(); // permuted position -> permuted row now there
+    let mut nzs: Vec<u32> = Vec::with_capacity(n); // the pivot row's nonzeros right of the diagonal
     for c in 0..n {
         let (mut p, mut best) = (c, a[c * n + c].abs());
         for r in c + 1..bend[c] as usize {
@@ -125,11 +159,19 @@ pub(super) fn lu_btf(a: &mut [f64], n: usize, piv: &mut [usize], lo: &mut Vec<(u
         let inv = 1.0 / a[c * n + c];
         let (top, bot) = a.split_at_mut((c + 1) * n);
         let prow = &top[c * n + c + 1..c * n + n];
+        nzs.clear();
+        nzs.extend(prow.iter().enumerate().filter(|(_, y)| **y != 0.0).map(|(k, _)| k as u32));
+        let few = nzs.len() * 4 < prow.len();
         for r in 0..n - c - 1 {
             let row = &mut bot[r * n..r * n + n];
             let m = row[c] * inv;
             row[c] = m;
-            if m != 0.0 { for (x, &y) in row[c + 1..].iter_mut().zip(prow) { *x -= m * y; } }
+            if m == 0.0 { continue; }
+            // most pivot rows are nearly empty: only their nonzeros change the row (inf * 0 = NaN: whole row then)
+            if few && m.is_finite() {
+                let row = &mut row[c + 1..];
+                for &k in &nzs { row[k as usize] -= m * prow[k as usize]; }
+            } else { for (x, &y) in row[c + 1..].iter_mut().zip(prow) { *x -= m * y; } }
         }
     }
     // the right-hand side in original indices: position c of the factored system takes b[ord[rowp[c]]] and its
@@ -233,19 +275,34 @@ pub(super) fn lu_solve_par(a: &[f64], n: usize, piv: &[usize], b: &mut [f64], m:
 pub(super) struct SparseLu { jc: Vec<u32>, dc: Vec<u32>, diag: Vec<u32>, lc: Vec<Vec<u32>>, uc: Vec<Vec<u32>>, upd: Vec<u32>,
                   lout: Vec<(u32, u32, u32)>, uout: Vec<(u32, u32, u32)>, nnz: usize }
 
-/// Minimum-degree elimination order of the symmetrized pattern (fill-reducing).
-fn min_degree(n: usize, nz: &[bool]) -> Vec<u32> {
-    let mut adj: Vec<std::collections::BTreeSet<usize>> = (0..n).map(|i| (0..n).filter(|&j| j != i && (nz[i * n + j] || nz[j * n + i])).collect()).collect();
-    let mut done = vec![false; n];
+/// Minimum-degree elimination order of the symmetrized pattern (fill-reducing), the lowest index first among equals.
+fn min_degree(n: usize, entries: &[usize]) -> Vec<u32> {
+    let mut adj: Vec<Vec<u32>> = vec![vec![]; n];
+    for &d in entries {
+        let (i, j) = (d / n, d % n);
+        if i != j { adj[i].push(j as u32); adj[j].push(i as u32); }
+    }
+    for a in &mut adj { a.sort_unstable(); a.dedup(); }
+    let mut queue: std::collections::BTreeSet<(usize, u32)> = adj.iter().enumerate().map(|(i, a)| (a.len(), i as u32)).collect();
     let mut order = Vec::with_capacity(n);
-    for _ in 0..n {
-        let v = (0..n).filter(|&i| !done[i]).min_by_key(|&i| adj[i].len()).unwrap();
-        done[v] = true;
-        order.push(v as u32);
-        let nb: Vec<usize> = std::mem::take(&mut adj[v]).into_iter().collect();
+    let mut merged = vec![];
+    while let Some((_, v)) = queue.pop_first() {
+        order.push(v);
+        let nb = std::mem::take(&mut adj[v as usize]);
         for &a in &nb {
-            adj[a].remove(&v);
-            for &b in &nb { if a != b { adj[a].insert(b); } }
+            // the neighbours of v become neighbours of each other: merge two sorted lists, without v and a
+            let old = &mut adj[a as usize];
+            merged.clear();
+            let (mut p, mut q) = (0, 0);
+            while p < old.len() || q < nb.len() {
+                let x = match (old.get(p), nb.get(q)) { (Some(&x), Some(&y)) => x.min(y), (Some(&x), None) | (None, Some(&x)) => x, _ => unreachable!() };
+                p += (old.get(p) == Some(&x)) as usize;
+                q += (nb.get(q) == Some(&x)) as usize;
+                if x != v && x != a { merged.push(x); }
+            }
+            if merged.len() != old.len() { queue.remove(&(old.len(), a)); queue.insert((merged.len(), a)); }
+            old.clear();
+            old.extend_from_slice(&merged);
         }
     }
     order
@@ -255,25 +312,33 @@ impl SparseLu {
     /// Symbolic LU of P A P^T, P the minimum-degree order; `entries`: the dense positions of the Jacobian entries.
     pub(super) fn new(n: usize, entries: impl Iterator<Item = usize>) -> SparseLu {
         let entries: Vec<usize> = entries.collect();
-        let mut orig = vec![false; n * n];
-        for &d in &entries { orig[d] = true; }
-        let perm = min_degree(n, &orig);
-        let mut nz = vec![false; n * n];
-        for i in 0..n { for j in 0..n { nz[i * n + j] = i == j || orig[perm[i] as usize * n + perm[j] as usize]; } }
-        let (mut lcol, mut urow) = (vec![], vec![]);
-        for k in 0..n {
-            let rows: Vec<u32> = (k + 1..n).filter(|&i| nz[i * n + k]).map(|i| i as u32).collect();
-            let cols: Vec<u32> = (k + 1..n).filter(|&j| nz[k * n + j]).map(|j| j as u32).collect();
-            for &i in &rows { for &j in &cols { nz[i as usize * n + j as usize] = true; } }
-            lcol.push(rows);
-            urow.push(cols);
-        }
-        // packed index of permuted (i, j); original position -> packed through the inverse permutation
-        let mut cix = vec![u32::MAX; n * n];
-        let mut nnz = 0u32;
-        for q in 0..n * n { if nz[q] { cix[q] = nnz; nnz += 1; } }
+        let perm = min_degree(n, &entries);
         let mut inv = vec![0usize; n];
         for (i, &p) in perm.iter().enumerate() { inv[p as usize] = i; }
+        // cix: 0 where the permuted (i, j) is no entry of L + U, then its packed index (row by row). The lists of
+        // the rows below and the columns right of each diagonal grow with the fill.
+        let mut cix = vec![0u32; n * n];
+        let (mut lcol, mut urow): (Vec<Vec<u32>>, Vec<Vec<u32>>) = (vec![vec![]; n], vec![vec![]; n]);
+        let mut mark = |i: usize, j: usize, lcol: &mut [Vec<u32>], urow: &mut [Vec<u32>]| {
+            if std::mem::replace(&mut cix[i * n + j], 1) == 0 {
+                if i > j { lcol[j].push(i as u32) } else if i < j { urow[i].push(j as u32) }
+            }
+        };
+        for &d in &entries { mark(inv[d / n], inv[d % n], &mut lcol, &mut urow); }
+        for k in 0..n {
+            mark(k, k, &mut lcol, &mut urow);
+            let (mut rows, mut cols) = (std::mem::take(&mut lcol[k]), std::mem::take(&mut urow[k]));
+            rows.sort_unstable();
+            cols.sort_unstable();
+            for &i in &rows { for &j in &cols { mark(i as usize, j as usize, &mut lcol, &mut urow); } }
+            (lcol[k], urow[k]) = (rows, cols);
+        }
+        let mut lrow: Vec<Vec<u32>> = vec![vec![]; n]; // columns left of each diagonal, ascending
+        for (k, rows) in lcol.iter().enumerate() { for &i in rows { lrow[i as usize].push(k as u32); } }
+        let mut nnz = 0u32;
+        for i in 0..n {
+            for &j in lrow[i].iter().chain(&[i as u32]).chain(&urow[i]) { cix[i * n + j as usize] = nnz; nnz += 1; }
+        }
         let c = |i: usize, j: usize| cix[i * n + j];
         let co = |d: usize| c(inv[d / n], inv[d % n]);
         let mut sp = SparseLu { nnz: nnz as usize, ..Default::default() };
@@ -286,7 +351,7 @@ impl SparseLu {
             for &i in &lcol[k] { sp.upd.extend(urow[k].iter().map(|&j| c(i as usize, j as usize))); }
         }
         let pm = &perm;
-        for i in 0..n { for k in 0..i { if nz[i * n + k] { sp.lout.push((pm[i], pm[k], c(i, k))); } } }
+        for i in 0..n { sp.lout.extend(lrow[i].iter().map(|&k| (pm[i], pm[k as usize], c(i, k as usize)))); }
         for i in (0..n).rev() {
             sp.uout.extend(urow[i].iter().map(|&j| (pm[i], pm[j as usize], c(i, j as usize))));
             sp.uout.push((pm[i], pm[i], c(i, i)));

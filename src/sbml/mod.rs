@@ -341,8 +341,15 @@ impl<'a> Init<'a> {
 // ---------------------------------------------------------------- entry point
 
 /// Compile SBML text into a `Model` at the SBML initial values; `Info` describes it in roadrunner's terms.
-pub fn from_sbml(sbml: &str) -> Result<(Model, Info), Error> {
-    let doc = sbml_io::read(sbml).map_err(|e| inval(format!("SBML errors: {}", e.iter().map(|d| d.to_string()).collect::<Vec<_>>().join("; "))))?.document;
+pub fn from_sbml(sbml: &str) -> Result<(Model, Info), Error> { from_doc(&read_doc(sbml).map_err(inval)?) }
+
+/// SBML text -> document; every error of the text in one message.
+pub(crate) fn read_doc(sbml: &str) -> Result<sbml_io::Document, String> {
+    sbml_io::read(sbml).map(|r| r.document).map_err(|e| format!("SBML errors: {}", e.iter().map(|d| d.to_string()).collect::<Vec<_>>().join("; ")))
+}
+
+/// `from_sbml` for a document already read.
+pub(crate) fn from_doc(doc: &sbml_io::Document) -> Result<(Model, Info), Error> {
     if doc.namespaces.iter().any(|(_, u)| u.contains("/comp/")) { return Err(nimp("comp: flatten first".into())); }
     if doc.namespaces.iter().any(|(_, u)| u.contains("/arrays/")) { return Err(nimp("SBML package".into())); }
     let Some(sm) = doc.model.as_ref() else { return Err(inval("SBML errors: no model".into())) };
@@ -433,7 +440,7 @@ struct C<'a> {
     delays: Vec<((String, String, String), String)>,
     memo: HashMap<(char, String), String>,
     busy: HashSet<(char, String)>,
-    rows: &'a [String],
+    row_of: HashMap<&'a str, usize>, // species -> row of nm
     reactions: &'a [String],
     nm: &'a [f64],
     vstoich: HashMap<(String, String), Vec<(i32, E)>>,
@@ -511,9 +518,12 @@ impl<'a> C<'a> {
             let todo: Vec<String> = e.names().into_iter().filter(|v| self.rules.contains_key(v)
                 || (self.hosu.contains(v) && self.floating.contains(v)) || self.bamt.contains(v)).collect();
             if todo.is_empty() {
-                let back: HashMap<String, E> = self.hosu.iter().filter(|v| self.floating.contains(*v)).chain(&self.bamt)
-                    .map(|v| (format!("__conc__{v}"), name(v))).collect();
-                return Ok(e.subst(&back));
+                let back: HashMap<String, E> = e.names().into_iter().filter_map(|c| {
+                    let v = c.strip_prefix("__conc__")?;
+                    let amount = self.hosu.contains(v) && self.floating.contains(v) || self.bamt.contains(v);
+                    amount.then(|| (c.clone(), name(v)))
+                }).collect();
+                return Ok(if back.is_empty() { e } else { e.subst(&back) });
             }
             let mut rep = HashMap::new();
             for v in todo {
@@ -599,7 +609,7 @@ impl<'a> C<'a> {
             let dv = self.rate_of(&comp)?;
             return Ok(format!("(({f}) - {s} * ({dv})) / ({v})"));
         }
-        let i = self.rows.iter().position(|r| r == s).unwrap();
+        let i = self.row_of[s];
         let nr = self.reactions.len();
         let mut terms = vec![];
         for j in 0..nr {
@@ -695,8 +705,9 @@ fn compile(m: &M, rows: &[String], reactions: &[String], nm: &[f64], conc: &Hash
     let bamt: HashSet<String> = m.species.iter().filter(|s| !floating.contains(&s.id) && !rules.contains_key(&s.id)
         && !rate_rules.contains_key(&s.id) && !s.hosu && cvar.contains(s.comp.as_str())).map(|s| s.id.clone()).collect();
     for s in &bamt { let v = params.vals[s] * vol[s]; params.set(s, v); }
+    let vspecies: HashSet<&str> = vstoich.keys().map(|k| k.0.as_str()).collect();
     let general: HashSet<String> = species.iter().filter(|s| cvar.contains(comp_of[*s].as_str())
-        || vstoich.keys().any(|k| &k.0 == *s) || cf.get(*s).is_some_and(|c| changing.contains(c))).cloned().collect();
+        || vspecies.contains(s.as_str()) || cf.get(*s).is_some_and(|c| changing.contains(c))).cloned().collect();
 
     let mut kl_math = HashMap::new();
     let mut local = HashMap::new();
@@ -717,14 +728,14 @@ fn compile(m: &M, rows: &[String], reactions: &[String], nm: &[f64], conc: &Hash
     let mut c = C {
         fd: m.fdefs(), rules, rule_order, rate_rules, rate_order, comp_of, hosu, floating, bamt, kl_math, local,
         ias: m.ias.clone(), pre, params, known, delays: vec![], memo: HashMap::new(), busy: HashSet::new(),
-        rows, reactions, nm, vstoich, cf,
+        row_of: rows.iter().enumerate().map(|(i, r)| (r.as_str(), i)).collect(), reactions, nm, vstoich, cf,
     };
 
     let rates = (0..reactions.len()).map(|j| c.rate(j)).collect::<Result<Vec<_>, _>>()?;
     let nr = reactions.len();
     let mut stoich: Vec<f64> = vec![];
     for s in &species {
-        let i = rows.iter().position(|r| r == s).unwrap();
+        let i = c.row_of[s.as_str()];
         let mut row = nm[i * nr..(i + 1) * nr].to_vec();
         if let Some(f) = c.cf.get(s).filter(|_| !general.contains(s)) { // constant conversion factor: scale the row
             let k = *c.params.vals.get(f).ok_or_else(|| inval(format!("conversion factor {f} has no value")))?;

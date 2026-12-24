@@ -228,7 +228,7 @@ the `.cargo` folder first and build again; that makes a library that runs on any
 **Check it** (optional, needs Python): this confirms the library has every function in the headers.
 
 ```bash
-python3 capi/tests/check_exports.py       # prints: 350 declared / 350 exported
+python3 capi/tests/check_exports.py       # prints: 457 declared / 457 exported
 ```
 
 ### Use it from C or C++
@@ -352,8 +352,11 @@ Only where libroadrunner's behaves wrongly:
 ## Tests
 
 - **Rust**: `cargo test --workspace --release` (the engine and the vendored crates).
+- **Speed and identical results**: `cargo run --release --example speed -- out.tsv models/` times loading,
+  simulation, the Jacobian, the steady state and control coefficients for every model and stores a hash of each
+  result's bits; `... speed -- --compare before.tsv after.tsv` lists every result a change to the engine moved.
 - **C library**: build it (above), install the Python package (`maturin develop --release`) and `pytest`, then
-  run `python -m pytest capi/tests` (28 tests) and `python capi/tests/check_exports.py` (every function the
+  run `python -m pytest capi/tests` (30 tests) and `python capi/tests/check_exports.py` (every function the
   headers declare is exported). `capi/tests/smoke.c` is a C program to build and check for leaks by hand (its
   header says how).
 - **Python package**: from this repository, `python -m pytest tests`. The tests compare results with stored

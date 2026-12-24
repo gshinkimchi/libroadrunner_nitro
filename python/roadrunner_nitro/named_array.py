@@ -62,6 +62,24 @@ class NamedArray(np.ndarray):
     def T(self):
         return self.transpose()
 
+    __array_priority__ = 1.0  # numpy.concatenate then gives a NamedArray
+
+    def __array_function__(self, func, types, args, kwargs):
+        """numpy.concatenate (so vstack, hstack, append) keeps the names: the joined axis has all the arrays' names
+        in turn, the other axis the names the arrays share."""
+        out = super().__array_function__(func, types, args, kwargs)
+        if func is np.concatenate and isinstance(out, NamedArray):
+            arrays = [a if isinstance(a, NamedArray) else NamedArray(np.asarray(a)) for a in args[0]]
+            axis = kwargs.get('axis', args[1] if len(args) > 1 else 0)
+            out.rownames, out.colnames = [], []
+            if out.ndim == 2 and axis is not None:
+                rows, cols = [a.rownames for a in arrays], [a.colnames for a in arrays]
+                joined, shared = (rows, cols) if axis % 2 == 0 else (cols, rows)
+                joined = sum(joined, []) if all(joined) else []
+                shared = shared[0] if all(n == shared[0] for n in shared) else []
+                out.rownames, out.colnames = (joined, list(shared)) if axis % 2 == 0 else (list(shared), joined)
+        return out
+
     # Pickling as libroadrunner's NamedArray: NamedArray(shape) then __setstate__(dict).
     def __getstate__(self):
         a = np.ascontiguousarray(self, dtype=float)

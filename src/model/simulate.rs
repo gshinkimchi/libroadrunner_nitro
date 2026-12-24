@@ -152,9 +152,10 @@ impl Model {
             };
             let mut te = tn;
             let mut cross = f64::NAN; // sensitivities: the time just before a switch crossed in this step
+            let mut quiet = false; // no trigger or switch changed in this step
             if ev {
                 let Work { ra, s, prev, prevc, hist, .. } = w;
-                if self.changed(hist, ra, prev, prevc, s, tn) { te = self.locate(w, t, tn, bdf); cross = w.loc_lo; }
+                if self.changed(hist, ra, prev, prevc, s, tn) { te = self.locate(w, t, tn, bdf); cross = w.loc_lo; } else { quiet = true; }
                 // An event located within root-finding precision after an output time, with its trigger already
                 // true there (`time >= 15` with an output at 15), happens at that output time: the output reports
                 // the post-event state, as libroadrunner and COPASI do, not the state just before it.
@@ -197,7 +198,8 @@ impl Model {
             if w.traj.is_some() && !cross.is_nan() { self.record_crossing(w, cross, t); }
             self.hist_push(w, t);
             if !self.push_row(w, t, outs) { return true; } // variable steps: the row before the events
-            if ev {
+            // (nothing changed up to t = tn and nothing pending: events_at would only evaluate the triggers again)
+            if ev && !(quiet && t == tn && w.pend.is_empty()) {
                 let fired = match self.events_at(w, t) { None => return false, Some(f) => f };
                 if fired || te < tn { w.bdf.order = 0; n = 0; }
                 if dl { self.hist_push(w, t); } // the state after the events, at the same time

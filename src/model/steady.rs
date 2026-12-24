@@ -28,9 +28,11 @@ impl Default for NewtonOpts {
 /// The scale each rate of change can be computed to at state x: R_i = sum_j |df_i/dx_j| |x_j| (J row-major, n x n).
 /// Rounding the state to double precision moves f_i by about 1e-16 R_i, so in a stiff network f_i cannot be made
 /// smaller than that however exact the state; a rate of change that does not respond to the state has R_i = 0.
-fn rate_scale(j: &[f64], x: &[f64], r: &mut [f64]) {
+/// `cells`: the cells of J that can be nonzero, in order.
+fn rate_scale(j: &[f64], cells: &[u32], x: &[f64], r: &mut [f64]) {
     let n = x.len();
-    for (i, ri) in r.iter_mut().enumerate() { *ri = (0..n).map(|k| j[i * n + k].abs() * x[k].abs()).sum(); }
+    r.fill(0.0);
+    for &d in cells { r[d as usize / n] += j[d as usize].abs() * x[d as usize % n].abs(); }
 }
 
 /// The largest rate of change relative to its scale (`rate_scale`), the scale floored at 1e-6 of the largest one: a
@@ -49,6 +51,81 @@ fn rate_size(f: &[f64], r: &[f64]) -> f64 {
 fn step_small(dx: &[f64], x: &[f64], rtol: f64) -> bool {
     let floor = 1e-6 * inf_norm(x);
     dx.iter().zip(x).all(|(&d, &xi)| d.abs() <= rtol * xi.abs().max(floor))
+}
+
+/// Watches the integration towards a steady state for a limit cycle, on which it would go round for as many steps as
+/// it is allowed. A reference state is taken after 256 steps and again after every doubling (Brent's cycle finding, so
+/// that one lies on the cycle however long the transient), with the plane through it across the direction of motion.
+/// On a cycle the trajectory returns to the reference each time round, to within the integration error. Where it still
+/// spirals in or drifts, the distance from the reference grows with every return: it is taken for a cycle when that
+/// pace could not change it by a fraction 1 / RETURNS within all the steps the search has.
+struct Cycle {
+    steps: usize,
+    mark: usize,
+    /// reference state, plane normal, smallest and largest value of each state since the reference was taken
+    at: Vec<f64>,
+    normal: Vec<f64>,
+    lo: Vec<f64>,
+    hi: Vec<f64>,
+    /// the states the cycle is judged on: not those no rate of change depends on (a product that only accumulates),
+    /// which cannot change it
+    on: Vec<usize>,
+    /// side of the plane the trajectory is on
+    side: f64,
+    /// returns to the reference, the largest distance from it at one, and the step of the last one
+    returns: usize,
+    dist: f64,
+    last: usize,
+}
+impl Cycle {
+    const RETURNS: usize = 8;
+
+    fn new(m: &Model) -> Cycle {
+        let nx = m.nx;
+        let mut on: Vec<usize> = (0..nx).collect();
+        loop {
+            let read: Vec<usize> = on.iter().copied().filter(|&j| m.jfull.iter().any(|&(d, ..)| d as usize % nx == j && on.contains(&(d as usize / nx)))).collect();
+            if read.len() == on.len() { break; }
+            on = read;
+        }
+        Cycle { steps: 0, mark: 256, at: vec![], normal: vec![0.0; nx], lo: vec![f64::INFINITY; nx], hi: vec![f64::NEG_INFINITY; nx],
+                on, side: 0.0, returns: 0, dist: 0.0, last: 0 }
+    }
+
+    /// After an accepted step (w.y0 to w.s): the steps the last time round took, once the trajectory is on a cycle.
+    fn step(&mut self, m: &Model, w: &mut Work) -> Option<usize> {
+        self.steps += 1;
+        for ((lo, hi), &x) in self.lo.iter_mut().zip(&mut self.hi).zip(&w.s) { (*lo, *hi) = (lo.min(x), hi.max(x)); }
+        // a state's range, not less than what the integration error can move it by
+        let range = |c: &Cycle, i: usize| (c.hi[i] - c.lo[i]).max(1e-5 * c.hi[i].abs().max(c.lo[i].abs())).max(f64::MIN_POSITIVE);
+        if self.steps == self.mark {
+            for &i in &self.on { let r = range(self, i); self.normal[i] = (w.s[i] - w.y0[i]) / r / r; }
+            self.at.clone_from(&w.s);
+            self.lo.clone_from(&w.s);
+            self.hi.clone_from(&w.s);
+            (self.mark, self.side, self.last) = (2 * self.mark, 0.0, self.steps);
+            (self.returns, self.dist) = (0, 0.0);
+            return None;
+        }
+        if self.at.is_empty() { return None; }
+        let side = |x: &[f64]| self.on.iter().map(|&i| self.normal[i] * (x[i] - self.at[i])).sum::<f64>();
+        let (before, after) = (self.side, side(&w.s));
+        self.side = after;
+        if !(before < 0.0 && after >= 0.0) { return None; }
+        // crossed the plane in the direction of the reference: where, by bisection on the step's dense output
+        m.dense_coef(w);
+        let (mut a, mut b) = (0.0, 1.0);
+        for _ in 0..40 {
+            let th = 0.5 * (a + b);
+            m.interp(w, th);
+            if side(&w.yn) < 0.0 { a = th } else { b = th }
+        }
+        let d = self.on.iter().map(|&i| (w.yn[i] - self.at[i]).abs() / range(self, i)).fold(0.0, f64::max);
+        if !(d < 1e-3) { return None; } // another crossing of the plane, or not on a cycle yet
+        let round = self.steps - self.last;
+        (self.last, self.returns, self.dist) = (self.steps, self.returns + 1, self.dist.max(d));
+        (self.returns >= Self::RETURNS && self.dist * (2 * super::integrate::MAX_STEPS) as f64 <= round as f64).then_some(round)
+    }
 }
 
 impl Model {
@@ -92,7 +169,7 @@ impl Model {
             self.full_at_solver(hist, rf, v, ev, s, 0.0);
             jr.fill(0.0);
             for &(d, e, c) in &self.jred { jr[d as usize] += c * ev[e as usize]; }
-            rate_scale(jr, x, &mut rs); // before the factorization overwrites jr
+            rate_scale(jr, &self.jcells, x, &mut rs); // before the factorization overwrites jr
             if rate_size(f, &rs) <= 1e-12 { return true; }
             for (d, &y) in dx.iter_mut().zip(f.iter()) { *d = -y; }
             if lu(jr, ni, piv, 1e-15) {
@@ -202,17 +279,43 @@ impl Model {
     /// growing horizons, with Newton from the integrated state after each. On success w.s, w.v, w.ev hold the
     /// solution. Integration always continues from the integrated state, never from a failed Newton iterate
     /// (which may be far off, or a negative steady state that was rejected).
+    /// A trajectory that settles on a limit cycle (`Cycle`) reaches no steady state: Newton is then tried from
+    /// states all round the cycle, and the search ends.
     pub fn steady_state(&self, w: &mut Work) -> bool {
         self.totals(w);
         let o = NewtonOpts::default();
         let (mut t, mut h) = (0.0, 0.0);
+        let mut cycle = None;
         for horizon in [0.0, 1.0, 10.0, 100.0, 1e3, 1e4, 1e5, 1e6] {
-            if horizon > 0.0 && !self.integrate(w, t, horizon, &mut h, 1e-6, 1e-12) { break; }
-            t = horizon;
-            w.sbak.copy_from_slice(&w.s);
-            if self.newton_from_s(w, &o) { return true; }
-            let Work { s, sbak, .. } = w;
-            s.copy_from_slice(sbak);
+            if horizon == 1.0 && self.dt.is_empty() && !self.has_delays() { cycle = Some(Cycle::new(self)); }
+            let mut steps = 0;
+            while t < horizon {
+                steps += 1;
+                if steps > super::integrate::MAX_STEPS { return false; }
+                let Some(tn) = self.step(w, t, horizon, &mut h, 1e-6, 1e-12) else { return false };
+                t = tn;
+                if let Some(round) = cycle.as_mut().and_then(|c| c.step(self, w)) { return self.newton_round(w, t, h, round, &o); }
+            }
+            if self.newton_keeping_s(w, &o) { return true; }
+        }
+        false
+    }
+
+    /// `newton_from_s`, with w.s kept on failure.
+    fn newton_keeping_s(&self, w: &mut Work, o: &NewtonOpts) -> bool {
+        w.sbak.copy_from_slice(&w.s);
+        if self.newton_from_s(w, o) { return true; }
+        let Work { s, sbak, .. } = w;
+        s.copy_from_slice(sbak);
+        false
+    }
+
+    /// Newton from about 32 states spread over the next `round` steps, one time round a limit cycle.
+    fn newton_round(&self, w: &mut Work, mut t: f64, mut h: f64, round: usize, o: &NewtonOpts) -> bool {
+        for i in 0..round {
+            if i % round.div_ceil(32) == 0 && self.newton_keeping_s(w, o) { return true; }
+            let Some(tn) = self.step(w, t, f64::MAX, &mut h, 1e-6, 1e-12) else { return false };
+            t = tn;
         }
         false
     }
@@ -286,5 +389,29 @@ mod tests {
         let mut h = 0.0;
         assert!(m.integrate(&mut w, 0.0, 200.0, &mut h, 1e-10, 1e-12));
         for i in 0..m.ns { assert!((w.s[i] - ss[i]).abs() < 1e-7, "{i} {} {}", w.s[i], ss[i]); }
+    }
+
+    /// Steps until `Cycle` sees a limit cycle (at most `max`), and the steps of one time round.
+    fn cycle_after(m: &Model, max: usize) -> Option<(usize, usize)> {
+        let mut w = m.work();
+        m.load(&mut w, &[], &[]);
+        let (mut t, mut h, mut c) = (0.0, 0.0, Cycle::new(m));
+        for k in 1..=max {
+            if t >= 1e6 { break; }
+            t = m.step(&mut w, t, 1e6, &mut h, 1e-6, 1e-12).unwrap();
+            if let Some(round) = c.step(m, &mut w) { return Some((k, round)); }
+        }
+        None
+    }
+
+    #[test]
+    fn limit_cycle_ends_the_search() {
+        // the Brusselator beyond its Hopf bifurcation goes round a limit cycle ...
+        let brusselator = |b: f64| Model::new(s(&["x", "y"]), vec![1.2, 3.0], vec![1.; 2], s(&["R1", "R2", "R3", "R4"]),
+            s(&["a", "x*x*y", "b*x", "x"]), vec![1., 1., -1., -1., 0., -1., 1., 0.], s(&["a", "b"]), vec![1.0, b], Rules::default()).unwrap();
+        let (steps, round) = cycle_after(&brusselator(3.0), 20_000).expect("limit cycle not seen");
+        assert!((20..2000).contains(&round) && steps < 20 * round + 2048, "{steps} steps, {round} a round");
+        // ... and just before it spirals slowly into the steady state, which is not a cycle
+        assert_eq!(cycle_after(&brusselator(1.998), 20_000), None);
     }
 }

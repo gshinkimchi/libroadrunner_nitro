@@ -15,18 +15,38 @@ pub enum Op {
     Time,
     Neg(N), Add(N, N), Sub(N, N), Mul(N, N), Div(N, N), Pow(N, N), PowI(N, i32),
     Exp(N), Ln(N), Log10(N), Sqrt(N), Abs(N), Sign(N), Floor(N), Ceil(N), Sin(N), Cos(N), Tan(N),
-    Asin(N), Acos(N), Atan(N), Sinh(N), Cosh(N), Tanh(N), Fact(N),
+    Asin(N), Acos(N), Atan(N), Sinh(N), Cosh(N), Tanh(N), Fact(N), DFact(N),
     Lt(N, N), Le(N, N), Eq(N, N), Ne(N, N), And(N, N), Or(N, N), Xor(N, N), Not(N),
     Sel(N, N, N), Min(N, N), Max(N, N),
     /// distrib draw: (kind in rand::NAMES, call id so equal calls stay distinct draws, a, b, lower, upper)
     Rand(u8, u32, N, N, N, N),
 }
 
-/// n! for n = round(x) >= 0 (NaN below 0, inf past 170), as libroadrunner.
-pub fn factorial(x: f64) -> f64 {
+/// The whole number x stands for: itself, or the nearest one when x is within rounding error of it.
+fn whole(x: f64) -> Option<f64> {
     let n = x.round();
-    if !(n >= 0.0) { return f64::NAN; }
-    (1..=(n.min(171.0) as u32)).fold(1.0, |p, k| p * k as f64)
+    ((x - n).abs() <= 1e-9 * n.abs().max(1.0)).then_some(n)
+}
+
+/// n! for a whole number n >= 0 (NaN below 0, inf past 170). SBML defines nothing in between; there it is
+/// x (x-1) (x-2) ... over the positive factors, which is what libroadrunner computes (8/3 gives 2.963). That product
+/// drops to about 0 just above a whole number, so an x within rounding error of one counts as whole (`whole`).
+pub fn factorial(x: f64) -> f64 {
+    if let Some(n) = whole(x) {
+        if n < 0.0 { return f64::NAN; }
+        return (1..=(n.min(171.0) as u32)).fold(1.0, |p, k| p * k as f64);
+    }
+    if !(x >= 0.0) { return f64::NAN; }
+    if x > 171.0 { return f64::INFINITY; }
+    (0..x.ceil() as u32).fold(1.0, |p, k| p * (x - k as f64))
+}
+
+/// The derivative of `factorial`: by the product rule between whole numbers, 0 at one (a step there).
+pub fn dfactorial(x: f64) -> f64 {
+    if whole(x).is_some() { return 0.0; }
+    let f = factorial(x);
+    if !f.is_finite() { return f; }
+    f * (0..x.ceil() as u32).map(|k| 1.0 / (x - k as f64)).sum::<f64>()
 }
 
 #[inline(always)]
@@ -74,7 +94,7 @@ fn apply(op: &Op, r: impl Fn(N) -> f64) -> f64 {
         Sign(a) => { let x = r(a); if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { 0.0 } }
         Floor(a) => r(a).floor(), Ceil(a) => r(a).ceil(),
         Sin(a) => r(a).sin(), Cos(a) => r(a).cos(), Tan(a) => r(a).tan(),
-        Asin(a) => r(a).asin(), Acos(a) => r(a).acos(), Atan(a) => r(a).atan(), Fact(a) => factorial(r(a)),
+        Asin(a) => r(a).asin(), Acos(a) => r(a).acos(), Atan(a) => r(a).atan(), Fact(a) => factorial(r(a)), DFact(a) => dfactorial(r(a)),
         Sinh(a) => r(a).sinh(), Cosh(a) => r(a).cosh(), Tanh(a) => r(a).tanh(),
         Lt(a, c) => b(r(a) < r(c)), Le(a, c) => b(r(a) <= r(c)),
         Eq(a, c) => b(r(a) == r(c)), Ne(a, c) => b(r(a) != r(c)),
@@ -92,7 +112,7 @@ pub(crate) fn children(op: &Op) -> [Option<N>; 4] {
     match *op {
         Const(_) | Var(_) | Par(_) | Time => [None, None, None, None],
         Neg(a) | PowI(a, _) | Exp(a) | Ln(a) | Log10(a) | Sqrt(a) | Abs(a) | Sign(a) | Floor(a)
-        | Ceil(a) | Sin(a) | Cos(a) | Tan(a) | Asin(a) | Acos(a) | Atan(a) | Sinh(a) | Cosh(a) | Tanh(a) | Fact(a)
+        | Ceil(a) | Sin(a) | Cos(a) | Tan(a) | Asin(a) | Acos(a) | Atan(a) | Sinh(a) | Cosh(a) | Tanh(a) | Fact(a) | DFact(a)
         | Not(a) => [Some(a), None, None, None],
         Sel(a, c, d) => [Some(a), Some(c), Some(d), None],
         Rand(_, _, a, b, c, d) => [Some(a), Some(b), Some(c), Some(d)],
@@ -101,11 +121,28 @@ pub(crate) fn children(op: &Op) -> [Option<N>; 4] {
     }
 }
 
+/// The hash of rustc's own tables (multiply and add; the high bits rotated down at the end). The keys here are a few
+/// integers, looked up several times per node built or differentiated: std's SipHash took a tenth of a model's load.
+#[derive(Default)]
+struct FastHash(u64);
+
+impl std::hash::Hasher for FastHash {
+    fn write_u64(&mut self, x: u64) { self.0 = (self.0.wrapping_add(x)).wrapping_mul(0xf1357aea2e62a9c5) }
+    fn write_u8(&mut self, x: u8) { self.write_u64(x as u64) }
+    fn write_u32(&mut self, x: u32) { self.write_u64(x as u64) }
+    fn write_usize(&mut self, x: usize) { self.write_u64(x as u64) }
+    fn write(&mut self, b: &[u8]) { for &x in b { self.write_u8(x) } }
+    fn finish(&self) -> u64 { self.0.rotate_left(26) }
+}
+type FastMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FastHash>>;
+
 #[derive(Default)]
 pub struct Dag {
     pub nodes: Vec<Op>,
-    memo: HashMap<Op, N>,
-    dmemo: HashMap<(N, Op), N>,
+    memo: FastMap<Op, N>,
+    dmemo: FastMap<(N, Op), N>,
+    /// per node: the last `diff` walk that visited it, and the number of walks so far
+    seen: (Vec<u32>, u32),
 }
 
 impl Dag {
@@ -165,15 +202,17 @@ impl Dag {
     /// recurses: a long chain such as a 10k-term sum would otherwise overflow the stack.
     pub fn diff(&mut self, n: N, wrt: Op) -> N {
         if let Some(&d) = self.dmemo.get(&(n, wrt)) { return d; }
-        let (mut todo, mut seen, mut st) = (vec![], std::collections::HashSet::new(), vec![n]);
+        let (mut todo, mut st) = (vec![], vec![n]);
+        self.seen.0.resize(self.nodes.len(), 0);
+        self.seen.1 += 1;
         while let Some(i) = st.pop() {
-            if self.dmemo.contains_key(&(i, wrt)) || !seen.insert(i) { continue; }
+            if std::mem::replace(&mut self.seen.0[i as usize], self.seen.1) == self.seen.1 || self.dmemo.contains_key(&(i, wrt)) { continue; }
             todo.push(i);
             use Op::*;
             let op = self.nodes[i as usize];
             st.extend(match op { // the operands diff1 differentiates
                 Sel(_, x, y) => [Some(x), Some(y), None, None],
-                Sign(_) | Floor(_) | Ceil(_) | Fact(_) | Rand(..) | Lt(..) | Le(..) | Eq(..) | Ne(..) | And(..) | Or(..)
+                Sign(_) | Floor(_) | Ceil(_) | DFact(_) | Rand(..) | Lt(..) | Le(..) | Eq(..) | Ne(..) | And(..) | Or(..)
                 | Xor(..) | Not(_) => [None; 4],
                 _ => children(&op),
             }.into_iter().flatten());
@@ -230,6 +269,7 @@ impl Dag {
                 let den = self.mk(Mul(two, n)); self.mk(Div(da, den))
             }
             Abs(a) => { let da = self.diff(a, wrt); let s = self.mk(Sign(a)); self.mk(Mul(s, da)) }
+            Fact(a) => { let da = self.diff(a, wrt); if self.is(da, 0.0) { zero } else { let f = self.mk(DFact(a)); self.mk(Mul(f, da)) } }
             Sin(a) => { let da = self.diff(a, wrt); let c = self.mk(Cos(a)); self.mk(Mul(c, da)) }
             Cos(a) => {
                 let da = self.diff(a, wrt); let s = self.mk(Sin(a));
@@ -266,7 +306,7 @@ impl Dag {
                 let (x, y) = (self.diff(a, wrt), self.diff(c, wrt));
                 let cond = self.mk(Le(c, a)); self.mk(Sel(cond, x, y))
             }
-            Sign(_) | Floor(_) | Ceil(_) | Fact(_) | Rand(..) | Lt(..) | Le(..) | Eq(..) | Ne(..) | And(..) | Or(..)
+            Sign(_) | Floor(_) | Ceil(_) | DFact(_) | Rand(..) | Lt(..) | Le(..) | Eq(..) | Ne(..) | And(..) | Or(..)
             | Xor(..) | Not(_) => zero,
         };
         self.dmemo.insert((n, wrt), d);
@@ -446,6 +486,7 @@ impl<'a, F: FnMut(&str) -> Option<Sym>> P<'a, F> {
             "acos" | "arccos" => { need(1)?; d.mk(Acos(a[0])) }
             "atan" | "arctan" => { need(1)?; d.mk(Atan(a[0])) }
             "factorial" => { need(1)?; d.mk(Fact(a[0])) }
+            "__dfactorial" => { need(1)?; d.mk(DFact(a[0])) } // only in derivative formulas (sens.rs)
             "sec" | "csc" | "cot" => { // 1 / cos, sin, tan
                 need(1)?; let one = d.cst(1.0);
                 let x = d.mk(match f { "sec" => Cos(a[0]), "csc" => Sin(a[0]), _ => Tan(a[0]) }); d.mk(Div(one, x))
@@ -631,7 +672,7 @@ impl Tape {
                 PowI(a, k) => PowI(m(a), k), Exp(a) => Exp(m(a)), Ln(a) => Ln(m(a)), Log10(a) => Log10(m(a)),
                 Sqrt(a) => Sqrt(m(a)), Abs(a) => Abs(m(a)), Sign(a) => Sign(m(a)), Floor(a) => Floor(m(a)),
                 Ceil(a) => Ceil(m(a)), Sin(a) => Sin(m(a)), Cos(a) => Cos(m(a)), Tan(a) => Tan(m(a)),
-                Asin(a) => Asin(m(a)), Acos(a) => Acos(m(a)), Atan(a) => Atan(m(a)), Fact(a) => Fact(m(a)),
+                Asin(a) => Asin(m(a)), Acos(a) => Acos(m(a)), Atan(a) => Atan(m(a)), Fact(a) => Fact(m(a)), DFact(a) => DFact(m(a)),
                 Sinh(a) => Sinh(m(a)), Cosh(a) => Cosh(m(a)), Tanh(a) => Tanh(m(a)),
                 Lt(a, c) => Lt(m(a), m(c)), Le(a, c) => Le(m(a), m(c)), Eq(a, c) => Eq(m(a), m(c)),
                 Ne(a, c) => Ne(m(a), m(c)), And(a, c) => And(m(a), m(c)), Or(a, c) => Or(m(a), m(c)),
@@ -786,6 +827,14 @@ mod tests {
         assert!((v("arccoth(2)") - 0.5f64.atanh()).abs() < 1e-12);
         assert_eq!((v("5 <= 5 <= 2"), v("1 < 2 < 3"), v("3 > 2 == 2")), (0.0, 1.0, 1.0));
         assert_eq!((v("factorial(5)"), v("quotient(9, 2)"), v("rem(9, 2)"), v("plus()")), (120.0, 4.0, 1.0, 0.0));
+        // between whole numbers: libroadrunner's product x (x-1) ... over the positive factors (its value for 8/3)
+        assert!((factorial(8.0 / 3.0) - 2.962962962962963).abs() < 1e-14);
+        assert_eq!((factorial(3.0 + 1e-12), factorial(0.0), factorial(171.0)), (6.0, 1.0, f64::INFINITY));
+        assert!(factorial(-1.0).is_nan() && factorial(-0.5).is_nan() && factorial(f64::NAN).is_nan());
+        for x in [0.4, 2.5, 8.0 / 3.0, 9.3] {
+            let fd = (factorial(x + 1e-6) - factorial(x - 1e-6)) / 2e-6;
+            assert!((dfactorial(x) - fd).abs() < 1e-6 * fd.abs().max(1.0), "{x}: {} vs {fd}", dfactorial(x));
+        }
         // past |x| = 709.78 e^x overflows: no NaN in tanh, sech, csch, coth or their derivatives (BIOMD0000000749
         // has ld / tanh(R / ld)); sinh, cosh keep their relative precision near 0
         for f in ["tanh(x)", "coth(x)", "sech(x)", "csch(x)", "ld / tanh(x / 0.3)"] {

@@ -135,7 +135,7 @@ pub struct Model {
     alg: Vec<bool>,       // per state: algebraic (mass 0)
     dly: Vec<(u32, u32, u32, u32)>, // per delay: (parameter index, tau, expr, expr-before-start registers) in dtape
     events: Vec<Event>,
-    comps: Vec<u32>, // aux registers of the comparisons inside triggers and rate laws: a step is cut where any flips
+    comps: Vec<u32>, // aux registers of the comparisons, floors and ceilings inside triggers and rate laws: a step is cut where any changes
     tbreak: Vec<u32>, // aux registers of time breakpoints in rate laws (`piecewise(x, time > t1, 0)`): steps stop there
     draws: bool,     // some formula has a distrib draw (normal(...), ...)
     eq_trig: bool,   // a trigger tests equality (`time == 20`): steps also stop at output times, as libroadrunner's
@@ -152,6 +152,7 @@ pub struct Model {
     lc: Vec<Vec<(u32, f64)>>,
     nzr: Vec<(u32, u32, f64)>,   // reduced residual f_a = sum N_ij v_j / V_i, i = indep[a]
     jred: Vec<(u32, u32, f64)>,  // reduced jacobian (dst, jac entry, coef)
+    jcells: Vec<u32>,     // the cells jred fills, each once, in order
     mca_c: Option<Cons>, // species-only conservation for MCA when there are rate rules
 }
 
@@ -174,7 +175,7 @@ pub struct Work {
     ra: Vec<f64>, // registers of the aux tape
     y0: Vec<f64>, // last step start
     prev: Vec<bool>, // trigger value at the current time
-    prevc: Vec<bool>, // value of each comparison inside the triggers at the current time
+    prevc: Vec<f64>, // value of each watched comparison or step function (`comps`) at the current time
     pend: Vec<(f64, usize, Vec<f64>)>, // (execution time, event, values if fixed at trigger time)
     tmp: Vec<f64>,
     bdf: Bdf,
@@ -229,7 +230,7 @@ pub struct SensSetup {
 /// Forward sensitivities along `nd` directions, integrated with the state by its BDF steps (the staggered direct
 /// method, as CVODES): direction f solves ds/dt = J(x) s + sum_q c[f][q] df/dp_{ks[q]}, after each accepted state
 /// step with the same step size and order: one linear solve per direction with one factorization of
-/// (1/c) I - J(x_n) per step. The state's own steps are unchanged by it.
+/// (1/c) I - J(x_n) per step. How far the sensitivities shorten the state's steps: `errcon`.
 pub struct SensState {
     setup: std::sync::Arc<SensSetup>,
     pub nd: usize,
@@ -249,6 +250,14 @@ pub struct SensState {
     jf: Vec<f64>, piv: Vec<usize>, lo: Vec<(u32, u32, f64)>, up: Vec<(u32, u32, f64)>,
     // per direction: predictor, psi, right-hand side / correction (nd x nx each), rate derivatives (nd x nv)
     yp: Vec<f64>, psi: Vec<f64>, r: Vec<f64>, b: Vec<f64>, wv: Vec<f64>, tmp: Vec<f64>,
+    /// The sensitivities take the error test at the state's own tolerances (CVODES' errconS). Without it (the
+    /// default) the state's steps stay as they are without sensitivities, so an objective is the same with and
+    /// without its gradient, unless a sensitivity's error passes 1000 times the tolerances (relative to the size
+    /// x / p of a sensitivity): a state at its steady state has no error of its own, and steps grown on it alone jump
+    /// over the sensitivities' transients
+    pub errcon: bool,
+    // inverse error weights of the last step (nd x nx), and per direction the scale of its absolute tolerance
+    wt: Vec<f64>, unit: Vec<f64>,
     // switches: switch-tape registers, g's derivatives (x, ks, t) of the flipped comparison
     swr: Vec<f64>, gx: Vec<f64>, gp: Vec<f64>,
     // the shift of the crossing time per direction (dtau/dp . c) at the last switch crossing, and that time: events
@@ -433,13 +442,14 @@ impl Model {
         let mut cmp = vec![];
         // So is every comparison inside a rate law (`piecewise(x, LECs + Capillaries < L, y)`), as libroadrunner's
         // piecewise triggers: the step stops at the switch and the integrator restarts there. A step across the
-        // switch carries a jump h * df that the error test cannot pass when the state it feeds is near 0
+        // switch carries a jump h * df that the error test cannot pass when the state it feeds is near 0. floor and
+        // ceil step the same way wherever their argument passes a whole number
         let mut stack: Vec<u32> = evs.iter().map(|e: &Event| aroots[e.trig as usize]).chain(roots.iter().copied()).collect();
         let mut seen = std::collections::HashSet::new();
         while let Some(nd) = stack.pop() {
             if !seen.insert(nd) { continue; }
             let op = dag.nodes[nd as usize];
-            if matches!(op, Op::Lt(..) | Op::Le(..) | Op::Eq(..) | Op::Ne(..)) { cmp.push(aroots.len() as u32); aroots.push(nd); }
+            if matches!(op, Op::Lt(..) | Op::Le(..) | Op::Eq(..) | Op::Ne(..) | Op::Floor(_) | Op::Ceil(_)) { cmp.push(aroots.len() as u32); aroots.push(nd); }
             stack.extend(children(&op).iter().flatten());
         }
         // time breakpoints: a comparison of time with an expression of parameters only, inside a rate law
@@ -485,25 +495,29 @@ impl Model {
             for r in &mut ev.rescale { r.1 = o(r.1); }
         }
         let na = x.assign.len();
+        let states: std::collections::HashSet<&str> = state_ids.iter().map(String::as_str).collect();
         let mut outputs: Vec<(String, u32)> = state_ids.iter().enumerate().map(|(i, s)| (s.clone(), i as u32)).collect();
         outputs.extend(x.assign.iter().enumerate().map(|(q, (n, _))| (n.clone(), o(q as u32))));
         outputs.extend(reactions.iter().enumerate().map(|(j, n)| (n.clone(), o((na + j) as u32))));
-        outputs.extend(pnames.iter().enumerate().filter(|(_, n)| !state_ids.contains(n))
+        outputs.extend(pnames.iter().enumerate().filter(|(_, n)| !states.contains(n.as_str()))
             .map(|(k, n)| (n.clone(), (nx + k) as u32)));
         if !outputs.iter().any(|o| o.0 == "time") { outputs.push(("time".into(), (nx + np) as u32)); }
         outputs.push(("__time__".into(), (nx + np) as u32));
-        let col = (0..nr).map(|j| (0..ns).filter(|&i| stoich[i * nv + j] != 0.0)
-            .map(|i| (i as u32, stoich[i * nv + j])).collect()).collect();
+        let mut col = vec![vec![]; nr];
+        for i in 0..ns { for j in 0..nr {
+            let x = stoich[i * nv + j];
+            if x != 0.0 { col[j].push((i as u32, x)); }
+        }}
 
         let mut nz = vec![];
         for i in 0..nx { for j in 0..nv {
             let c = stoich[i * nv + j];
             if c != 0.0 { nz.push((i as u32, j as u32, if j < nr { c / vol[i] } else { c })); } // rate rules: already d(conc)/dt
         }}
-        let by_rxn = |j: u32| jac.iter().enumerate().filter(move |(_, &(jj, _))| jj == j);
+        let at_rate = by_rate(&jac, nv);
         let mut jfull = vec![];
         for &(i, j, c) in &nz {
-            for (e, &(_, k)) in by_rxn(j) { jfull.push((i * nx as u32 + k, e as u32, c)); }
+            for e in at_rate[j as usize]..at_rate[j as usize + 1] { jfull.push((i * nx as u32 + jac[e].1, e as u32, c)); }
         }
 
         let Cons { indep, dep, l0, lc, nzr, jred } = conservation(&stoich, nx, nv, nx, &vol, &nz, &jac);
@@ -520,9 +534,12 @@ impl Model {
             e.trigger.contains("==") || e.trigger.match_indices("eq(").any(|(i, _)| i == 0 || !(t[i - 1].is_ascii_alphanumeric() || t[i - 1] == b'_'))
         });
         let draws = [&full, &aux, &dtape].iter().any(|t| t.ins.iter().any(|(_, op)| matches!(op, Op::Rand(..))));
+        let mut jcells: Vec<u32> = jred.iter().map(|e| e.0).collect();
+        jcells.sort_unstable();
+        jcells.dedup();
         Ok(Model { event_src: x.events, species, reactions, pnames, state_ids, outputs, keymap, outmap, init, vol, pvals, stoich, ns, nr, nx, nv,
                    sp: SparseLu::new(nx, jfull.iter().map(|e| e.0 as usize)),
-                   rates: rates_tape, full, aux, dtape, dly, alg, events: evs, comps, tbreak, draws, eq_trig, col, jac, dt, nz, jfull, indep, dep, l0, lc, nzr, jred, mca_c })
+                   rates: rates_tape, full, aux, dtape, dly, alg, events: evs, comps, tbreak, draws, eq_trig, col, jac, dt, nz, jfull, indep, dep, l0, lc, nzr, jred, jcells, mca_c })
     }
 
     pub fn ni(&self) -> usize { self.indep.len() }
@@ -557,7 +574,7 @@ impl Model {
             x: z(ni), xt: z(ni), dx: z(ni), f: z(ni), jr: z(ni * ni), piv: vec![0; ni.max(nx)],
             yn: z(nx), dy: z(nx), fx: z(nx), f0: z(nx), k: std::array::from_fn(|_| z(nx)), jf: z(nx * nx), pivf: vec![0; nx],
             lo: vec![], up: vec![], xm: z(ni * nr),
-            ra: self.aux.regs(), y0: z(nx), d1: z(nx), d2: z(nx), prev: vec![false; self.events.len()], prevc: vec![false; self.comps.len()],
+            ra: self.aux.regs(), y0: z(nx), d1: z(nx), d2: z(nx), prev: vec![false; self.events.len()], prevc: vec![0.0; self.comps.len()],
             pend: vec![], tmp: vec![], sbak: z(nx), amt: z(nx), atol_scale: vec![1.0; nx], stats: [0; 4], ctl: Ctl::default(), rows: (vec![], vec![]), sens: None, traj: None, loc_lo: 0.0,
             bdf: Bdf { d: z((BDF_MAX + 3) * nx), jev: z(self.jac.len() + self.dt.len()), sc: std::array::from_fn(|_| z(nx)), ..Default::default() },
             hist: Hist { rd: Mutex::new(self.dtape.regs()), yt: Mutex::new(z(nx)), ..Default::default() },

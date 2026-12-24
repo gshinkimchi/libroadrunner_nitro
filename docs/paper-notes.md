@@ -70,7 +70,7 @@ compilation. The break-even point is compile time / (interpreted time - compiled
 evaluations after which compiling has paid for itself. Models: the 7 committed `tests/models/sosbench` models and
 11 curated BioModels chosen across the range of file sizes.
 
-Reproduce: `cargo test --release --lib tape_bench -- --ignored --nocapture` (`src/tape_bench.rs`).
+Reproduce: `RRN_BENCH_MS=300 cargo test --release --lib tape_bench -- --nocapture --test-threads=1` (`src/tape_bench.rs`).
 
 | Model | Instructions | Interpreted (ns/eval) | Compiled (ns/eval) | Speedup | Compile (ms) | Break-even (evals) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -298,8 +298,8 @@ and v2 import. The data are in `benchmarks/results/` (gate files 2026-11-27 onwa
 - Bit-identity between interpreted and compiled tapes holds on all measured model tapes but not for every
   operation on this machine (`jit_matches_interpreter`: `y^3` differs in the last bit at y = 1.3). A simulation
   that crosses the 2000-evaluation threshold can therefore change its last-bit rounding partway through.
-- Exact forward sensitivities miss the effect of parameters on the timing of discontinuities (for example
-  `ceil(S * p)`); finite differences capture it.
+- Exact forward sensitivities include the effect of parameters on the timing of discontinuities (events, comparisons,
+  `ceil(S * p)`), except in models with delays, algebraic rules or delayed events, where they miss it.
 - Fitting: long runs were measured on more than one machine (the desktop, a second Windows laptop CPU, GitHub's
   4-core runners); each result file names its machine. Known gaps: delayed events are refused for gradients; a
   condition starting at a time other than 0 still evaluates initial assignments at time 0. Steady states of models

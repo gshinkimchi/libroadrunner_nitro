@@ -19,7 +19,7 @@ pub(crate) fn remap(op: Op, f: impl Fn(N) -> N) -> Op {
         PowI(a, k) => PowI(f(a), k), Exp(a) => Exp(f(a)), Ln(a) => Ln(f(a)), Log10(a) => Log10(f(a)),
         Sqrt(a) => Sqrt(f(a)), Abs(a) => Abs(f(a)), Sign(a) => Sign(f(a)), Floor(a) => Floor(f(a)),
         Ceil(a) => Ceil(f(a)), Sin(a) => Sin(f(a)), Cos(a) => Cos(f(a)), Tan(a) => Tan(f(a)),
-        Asin(a) => Asin(f(a)), Acos(a) => Acos(f(a)), Atan(a) => Atan(f(a)), Sinh(a) => Sinh(f(a)), Cosh(a) => Cosh(f(a)), Tanh(a) => Tanh(f(a)), Fact(a) => Fact(f(a)),
+        Asin(a) => Asin(f(a)), Acos(a) => Acos(f(a)), Atan(a) => Atan(f(a)), Sinh(a) => Sinh(f(a)), Cosh(a) => Cosh(f(a)), Tanh(a) => Tanh(f(a)), Fact(a) => Fact(f(a)), DFact(a) => DFact(f(a)),
         Rand(k, u, a, b, c, d) => Rand(k, u, f(a), f(b), f(c), f(d)),
         Lt(a, c) => Lt(f(a), f(c)), Le(a, c) => Le(f(a), f(c)), Eq(a, c) => Eq(f(a), f(c)),
         Ne(a, c) => Ne(f(a), f(c)), And(a, c) => And(f(a), f(c)), Or(a, c) => Or(f(a), f(c)),
@@ -126,7 +126,7 @@ fn show(d: &Dag, n: N, nm: &dyn Fn(u32) -> String, o: &mut String) {
         Sqrt(a) => f(o, "sqrt", &[a]), Abs(a) => f(o, "abs", &[a]), Floor(a) => f(o, "floor", &[a]),
         Ceil(a) => f(o, "ceil", &[a]), Sin(a) => f(o, "sin", &[a]), Cos(a) => f(o, "cos", &[a]),
         Tan(a) => f(o, "tan", &[a]), Asin(a) => f(o, "asin", &[a]), Acos(a) => f(o, "acos", &[a]),
-        Atan(a) => f(o, "atan", &[a]), Sinh(a) => f(o, "sinh", &[a]), Cosh(a) => f(o, "cosh", &[a]), Tanh(a) => f(o, "tanh", &[a]), Fact(a) => f(o, "factorial", &[a]),
+        Atan(a) => f(o, "atan", &[a]), Sinh(a) => f(o, "sinh", &[a]), Cosh(a) => f(o, "cosh", &[a]), Tanh(a) => f(o, "tanh", &[a]), Fact(a) => f(o, "factorial", &[a]), DFact(a) => f(o, "__dfactorial", &[a]),
         Rand(k, _, a, b, c, dd) => { // generic arity: (a, b) for two-parameter kinds, (a) otherwise, then the bounds
             let two = crate::rand::NAMES[k as usize].1 == 2;
             if two { f(o, crate::rand::NAMES[k as usize].0, &[a, b, c, dd]) } else { f(o, crate::rand::NAMES[k as usize].0, &[a, c, dd]) }
@@ -207,7 +207,8 @@ pub fn sens_setup(m: &Model, ks: &[usize]) -> crate::model::SensSetup {
         }
     }
     let tape = Tape::new(&dag, &roots, nx + m.pnames.len(), 0);
-    // switches: g = a - b for each watched comparison a < b (or <=, ==, !=), with its derivatives
+    // switches: g = a - b for each watched comparison a < b (or <=, ==, !=), a for floor(a) and ceil(a), with its
+    // derivatives
     let aux = m.aux_tape();
     let mut d2 = Dag::default();
     let nl = nx + m.pnames.len();
@@ -221,6 +222,7 @@ pub fn sens_setup(m: &Model, ks: &[usize]) -> crate::model::SensSetup {
     for (q, &r) in m.watched_comparisons().iter().enumerate() {
         let g = match d2.nodes[node[r as usize] as usize] {
             Op::Lt(a, c) | Op::Le(a, c) | Op::Eq(a, c) | Op::Ne(a, c) => d2.mk(Op::Sub(a, c)),
+            Op::Floor(a) | Op::Ceil(a) => a, // it steps where a passes a whole number: only a's derivatives matter
             _ => d2.cst(0.0),
         };
         groots.push(g);
@@ -348,17 +350,51 @@ pub fn sens_model_dirs(m: &Model, ks: &[usize]) -> Result<Model, String> {
 
 /// Forward sensitivities d x(t) / d p for p in `params`: a parameter (x(0) independent of it) or a
 /// state's initial value. Returns (x [nt x nx], s [nt x len(params) x nx]); concentrations.
-/// order 1 gives d s / dt instead of s. Parameters run in parallel.
+/// order 1 gives d s / dt instead of s.
+///
+/// One integration carries every parameter along (Model::simulate_sens), the sensitivities jumping at events and at
+/// switches and steps in rate laws. What that cannot do (delays, algebraic rules, delayed events) runs one augmented
+/// model per parameter instead, without the jumps.
 #[allow(clippy::too_many_arguments)]
 pub fn time_sens(m: &Model, keys: &[Key], vals: &[f64], times: &[f64], params: &[Key], rtol: f64, atol: f64,
                  order: usize) -> Result<(Vec<f64>, Vec<f64>), String> {
     if order > 1 { return Err("sensitivities: only k = 0, 1".into()); }
     let (nx, nt, npar) = (m.nx, times.len(), params.len());
-    let fail = || "sensitivities: integration failed".to_string();
     let mut x = vec![0.0; nt * nx];
     let mut w = m.work();
     m.load(&mut w, keys, vals);
-    if !m.simulate(&mut w, times, rtol, atol, &(0..nx as u32).collect::<Vec<_>>(), &mut x) { return Err(fail()); }
+    let states: Vec<u32> = (0..nx as u32).collect();
+    if npar > 0 {
+        // each parameter once, with those the events assign (their derivatives jump there)
+        let mut ks = m.event_param_targets();
+        ks.extend(params.iter().filter_map(|k| match k { Key::Par(i) => Some(*i), Key::Spec(_) => None }));
+        ks.sort_unstable();
+        ks.dedup();
+        let mut st = m.sens_state(std::sync::Arc::new(sens_setup(m, &ks)), npar);
+        for (f, k) in params.iter().enumerate() {
+            match k { Key::Par(i) => st.c[f * ks.len() + ks.binary_search(i).unwrap()] = 1.0, Key::Spec(i) => st.s[f * nx + i] = 1.0 }
+        }
+        st.errcon = true;
+        w.sens = Some(Box::new(st));
+        if m.simulate_sens(&mut w, times, rtol, atol, &states, &mut x) {
+            let st = w.sens.take().unwrap();
+            if order == 0 { return Ok((x, st.out)); }
+            if let Some(d) = m.sens_rates(&mut w, st, times, &x) { return Ok((x, d)); }
+        }
+        w = m.work();
+        m.load(&mut w, keys, vals);
+    }
+    if !m.simulate(&mut w, times, rtol, atol, &states, &mut x) { return Err("sensitivities: integration failed".into()); }
+    let s = time_sens_augmented(m, keys, vals, times, params, rtol, atol, order)?;
+    Ok((x, s))
+}
+
+/// `time_sens`'s sensitivities from one augmented model per parameter (`sens_model`), in parallel.
+#[allow(clippy::too_many_arguments)]
+pub fn time_sens_augmented(m: &Model, keys: &[Key], vals: &[f64], times: &[f64], params: &[Key], rtol: f64, atol: f64,
+                           order: usize) -> Result<Vec<f64>, String> {
+    let (nx, nt, npar) = (m.nx, times.len(), params.len());
+    let fail = || "sensitivities: integration failed".to_string();
     let runs: Vec<Vec<f64>> = params.par_iter().map(|&k| {
         let a = sens_model(m, match k { Key::Par(i) => Some(i), Key::Spec(_) => None })?;
         let mut w = a.work();
@@ -382,7 +418,7 @@ pub fn time_sens(m: &Model, keys: &[Key], vals: &[f64], times: &[f64], params: &
     for (q, r) in runs.iter().enumerate() {
         for t in 0..nt { s[(t * npar + q) * nx..(t * npar + q + 1) * nx].copy_from_slice(&r[t * nx..(t + 1) * nx]); }
     }
-    Ok((x, s))
+    Ok(s)
 }
 
 #[cfg(feature = "python")]
@@ -614,6 +650,42 @@ mod tests {
         }
     }
 
+    /// A model at its steady state: the state never moves, so its error alone would allow any step, but the
+    /// sensitivities relax over time. S' = a - b S from S = a / b: dS/da = (1 - e^{-b t}) / b.
+    #[test]
+    fn sensitivities_from_a_steady_state() {
+        let m = Model::new(s(&["S"]), vec![2.0], vec![1.0], s(&["R1", "R2"]), s(&["a", "b*S"]), vec![1.0, -1.0],
+                           s(&["a", "b"]), vec![1.0, 0.5], Rules::default()).unwrap();
+        let times = [0.0, 1.0, 5.0, 100.0];
+        let (_, sv) = time_sens(&m, &[], &[], &times, &[Key::Par(0)], 1e-6, 1e-12, 0).unwrap();
+        for (t, a) in times.iter().zip(&sv) {
+            let want = (1.0 - (-0.5 * t).exp()) / 0.5;
+            assert!((a - want).abs() < 1e-5 * (1.0 + want), "t {t}: {a} vs {want}");
+        }
+    }
+
+    /// A rate stepping with ceil(p S) and floor(q time): the exact derivative of each step is 0, but the parameters
+    /// move the times the steps happen. Against central differences, away from the step times.
+    #[test]
+    fn sensitivities_through_ceil_and_floor() {
+        let m = Model::new(s(&["S", "P"]), vec![1.0, 0.0], vec![1.0, 1.0], s(&["R", "F"]),
+                           s(&["factorial(ceil(p*S))/k", "floor(q*time)"]), vec![-1.0, 0.0, 1.0, 1.0],
+                           s(&["p", "k", "q"]), vec![3.7, 25.0, 1.3], Rules::default()).unwrap();
+        let times: Vec<f64> = (0..8).map(|i| 0.45 * i as f64).collect();
+        let keys: Vec<Key> = (0..3).map(Key::Par).collect();
+        let (_, sv) = time_sens(&m, &[], &[], &times, &keys, 1e-10, 1e-13, 0).unwrap();
+        for (q, p0) in [3.7, 25.0, 1.3].into_iter().enumerate() {
+            let h = 1e-5 * p0;
+            let run = |p: f64| time_sens(&m, &[Key::Par(q)], &[p], &times, &[], 1e-12, 1e-14, 0).unwrap().0;
+            let (xp, xm) = (run(p0 + h), run(p0 - h));
+            for i in 0..times.len() * m.nx {
+                let fd = (xp[i] - xm[i]) / (2.0 * h);
+                let a = sv[(i / m.nx * 3 + q) * m.nx + i % m.nx];
+                assert!((a - fd).abs() < 1e-5 * (1.0 + fd.abs()), "p{q} t{} x{}: {a} vs {fd}", times[i / m.nx], i % m.nx);
+            }
+        }
+    }
+
     #[test]
     fn sensitivity_time_derivative() {
         let m = mm();
@@ -628,11 +700,12 @@ mod tests {
         }
     }
 
-    /// Runs the ignored test `name` in a child test process, so a stack overflow (which aborts) fails this test
+    /// Runs the deep case `name` in a child test process, so a stack overflow (which aborts) fails this test
     /// instead of killing the run.
     fn in_child(name: &str) -> Option<String> {
         let st = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", &format!("sens::tests::{name}"), "--ignored", "--test-threads=1"])
+            .args(["--exact", "sens::tests::deep_sensitivities_do_not_overflow", "--test-threads=1"])
+            .env("RRN_DEEP_CASE", name)
             .output().unwrap();
         (!st.status.success()).then(|| format!("{name}: {:?}\n{}", st.status, String::from_utf8_lossy(&st.stderr)))
     }
@@ -663,18 +736,15 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "run by deep_sensitivities_do_not_overflow"]
-    fn deep_cofactor() { small_stack(|| cofactor(3_000)) }
-    #[test]
-    #[ignore = "run by deep_sensitivities_do_not_overflow"]
-    fn deep_flat_sum_sens() { small_stack(|| flat_sum(6_000)) }
-    #[test]
-    #[ignore = "run by deep_sensitivities_do_not_overflow"]
-    fn deep_flat_sum_build() { small_stack(|| flat_sum(15_000)) }
-
-    #[test]
     fn deep_sensitivities_do_not_overflow() {
-        let fails: Vec<String> = ["deep_cofactor", "deep_flat_sum_sens", "deep_flat_sum_build"].into_iter().filter_map(in_child).collect();
+        match std::env::var("RRN_DEEP_CASE").as_deref() { // in the child process
+            Ok("cofactor") => return small_stack(|| cofactor(3_000)),
+            Ok("flat_sum_sens") => return small_stack(|| flat_sum(6_000)),
+            Ok("flat_sum_build") => return small_stack(|| flat_sum(15_000)),
+            Ok(x) => panic!("RRN_DEEP_CASE: {x}?"),
+            Err(_) => {}
+        }
+        let fails: Vec<String> = ["cofactor", "flat_sum_sens", "flat_sum_build"].into_iter().filter_map(in_child).collect();
         assert!(fails.is_empty(), "{}", fails.join("\n"));
     }
 

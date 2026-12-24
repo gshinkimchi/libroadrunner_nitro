@@ -355,8 +355,9 @@ mod tests {
         }
     }
 
+    /// Every method on every function, in 4 and 10 dimensions, from 5 seeds: the best of the 5 is the minimum. (PSO
+    /// and DE stay in a side valley of the 10-dimensional Rastrigin function, a known weakness: no more than 15 up.)
     #[test]
-    #[ignore]
     fn survey() {
         fn sphere(x: &[f64]) -> f64 { x.iter().map(|v| v * v).sum() }
         let fs: [(&str, fn(&[f64]) -> f64, f64); 3] = [("sphere", sphere, 5.0), ("rastrigin", rastrigin, 5.12), ("rosenbrock", rosenbrock, 5.0)];
@@ -364,8 +365,11 @@ mod tests {
             for (name, f, b) in fs {
                 for d in [4, 10] {
                     let o = GlobalOptions { max_evals: 2000 * d * 10, tol: 1e-12, stall: 1000, ..Default::default() };
-                    let r: Vec<String> = (0..5).map(|s| { let r = minimize(&F(f), g, &vec![-b; d], &vec![b; d], &[], s, &o).unwrap(); format!("{:.1e}/{}/{:?}", r.f, r.nfev, r.status) }).collect();
-                    println!("{:5} {name:10} d={d:2}: {}", g.name(), r.join("  "));
+                    let r: Vec<_> = (0..5u64).into_par_iter().map(|s| minimize(&F(f), g, &vec![-b; d], &vec![b; d], &[], s, &o).unwrap()).collect();
+                    println!("{:5} {name:10} d={d:2}: {}", g.name(), r.iter().map(|r| format!("{:.1e}/{}/{:?}", r.f, r.nfev, r.status)).collect::<Vec<_>>().join("  "));
+                    let best = r.iter().map(|r| r.f).fold(f64::INFINITY, f64::min);
+                    let limit = if name == "rastrigin" && d == 10 && g != Global::Shade { 15.0 } else { 1e-2 };
+                    assert!(best < limit, "{} {name} d={d}: {best}", g.name());
                 }
             }
         }

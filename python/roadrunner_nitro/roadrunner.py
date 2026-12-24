@@ -138,10 +138,13 @@ class RoadRunner(object):
         """Kept for compatibility: the engine's solvers are always available."""
 
     def createSelection(self, sel):
-        """A SelectionRecord-like object for selection string ``sel`` (its value: r.getValue(sel))."""
+        """A SelectionRecord-like object for selection string ``sel`` (its value: r.getValue(sel)), with the ids it
+        names in ``p1`` and ``p2`` ('' if none)."""
         self._rr.getValue(sel)  # raises for an unknown selection, as libroadrunner does
         rec = SelectionRecord()
-        rec.selectionString = rec.p1 = sel
+        rec.selectionString = sel
+        ids = re.sub(r"^\w+\(|[][()' ]", '', sel).split(',')
+        rec.p1, rec.p2 = ids[0], ids[1] if len(ids) > 1 else ''
         return rec
 
     # ------------------------------------------------------------ loading, SBML
@@ -1049,10 +1052,16 @@ class RoadRunner(object):
         self.setValue(vid, self.getValue('init(%s)' % vid) if useInitialValue else current)
 
     def setInitAmount(self, sid, initAmount, forceRegenerate=True):
+        """The species' initial amount and, once regenerated, its current amount, as libroadrunner."""
         self._edit('set_init_amount', [sid, float(initAmount)], forceRegenerate)
+        if forceRegenerate:
+            self.setValue(sid, float(initAmount))
 
     def setInitConcentration(self, sid, initConcentration, forceRegenerate=True):
+        """The species' initial concentration and, once regenerated, its current one, as libroadrunner."""
         self._edit('set_init_concentration', [sid, float(initConcentration)], forceRegenerate)
+        if forceRegenerate:
+            self.setValue('[%s]' % sid, float(initConcentration))
 
     def setInitValue(self, sid, initValue, forceRegenerate=True):
         """Initial value of any species (amount), compartment or parameter."""

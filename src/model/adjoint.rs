@@ -96,7 +96,7 @@ impl Model {
         let Work { ra, s, hist, prevc, rr, v, f0, dy, yn, traj, .. } = w;
         let Some(tr) = traj.as_deref_mut() else { return };
         self.aux_at(hist, ra, s, t);
-        let flipped: Vec<usize> = self.comps.iter().enumerate().filter(|&(q, &r)| (ra[r as usize] != 0.0) != prevc[q]).map(|(q, _)| q).collect();
+        let flipped: Vec<usize> = self.comps.iter().enumerate().filter(|&(q, &r)| super::events::flipped(ra[r as usize], prevc[q])).map(|(q, _)| q).collect();
         self.rates_at(hist, rr, v, yn, t_lo);
         self.rhs(v, f0);
         self.rates_at(hist, rr, v, s, t);

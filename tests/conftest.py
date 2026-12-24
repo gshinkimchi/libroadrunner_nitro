@@ -44,6 +44,8 @@ DELIBERATE = {
 
 
 def pytest_collection_modifyitems(config, items):
+    if os.environ.get('ROADRUNNER_TEST_ENGINE') == 'libroadrunner':  # it does not make the change: they pass
+        return
     for item in items:
         nodeid = item.nodeid.replace('\\', '/')
         for suffix, reason in DELIBERATE.items():
