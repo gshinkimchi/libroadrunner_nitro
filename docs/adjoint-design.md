@@ -4,6 +4,9 @@ Status: steps 0 and 1 implemented (`Problem.gradient_method = 'adjoint'`); the t
 
 ## Goal
 
+The practical target (2026-12-23): the ARPA-H CIRCLE project has at most a 6-hour window to compute everything, on
+a machine such as an AMD EPYC 9965/9966 (192 cores). Larger models will be the norm there.
+
 Success is faster uncertainty estimation for larger models: profiles and the bootstrap of a large model giving
 the same intervals in clearly less time than today. Both refit the model many times from near the best fit,
 today with trust-region least squares and forward sensitivities. Adjoints help only through a gradient-based
@@ -100,9 +103,11 @@ What is new:
 3. **A backward integrator.** BDF on the linear adjoint system with the stored J (re-evaluated at the interpolated
    state, or stored per step), the jumps at measurement times as restarts (order 1, as at events today), the
    quadrature accumulated per step.
-4. **Events: not planned.** Models with events fall back to forward sensitivities (decided 2026-12-23). For the
-   record: fixed-time events need a jump of the adjoint by the transpose of the reset's Jacobian; state-triggered
-   events also the event-time sensitivity (Froehlich et al. 2017).
+4. **Events.** Fixed-time events (the trigger depends on time only, as Smith's three) are planned (step 3b, added
+   2026-12-23): at the event time the backward run restarts and lambda jumps by the transpose of the reset's
+   Jacobian, lambda(t-) = (d x+/d x-)^T lambda(t+), with the parameters' share of the reset added to the gradient.
+   State-triggered events, whose times depend on the parameters, also need the event-time sensitivity (Froehlich
+   et al. 2017): not planned; such models fall back to forward sensitivities.
 5. **Pre-equilibration and steady-state measurements.** At a steady state the adjoint is one linear solve,
    J^T lambda = -(dg/dx)^T (AMICI's steady-state adjoint), with the same fallback as now (integrate when Newton
    fails). The initial condition then carries lambda(t0) into the pre-equilibration's steady state the same way.
@@ -150,8 +155,8 @@ too long".
 
 ## Plan and effort
 
-Decided 2026-12-23: models with events, delays or algebraic rules fall back to forward sensitivities (no
-adjoint event handling). Of the large collection problems none has events or algebraic rules:
+Decided 2026-12-23: models with delays, algebraic rules or state-triggered events fall back to forward
+sensitivities; fixed-time events were added back the same day (step 3b). Of the large collection problems none has events or algebraic rules:
 
 | Needs | Problems |
 |---|---|
@@ -165,6 +170,7 @@ adjoint event handling). Of the large collection problems none has events or alg
 | 1. Transposed solve, stored forward run, backward Rodas4, quadrature; no events, no pre-equilibration | done (604f95e) | Lucarelli 3.5x, Lang 1.8x, Bachmann 1.6x per gradient |
 | 2. Timing study on those six; `'auto'` for the profiles' and bootstrap's refits | days | the test of success |
 | 3. Pre-equilibration and steady-state measurements | days | four more large problems |
+| 3b. Events at fixed times (the trigger depends on time only: inputs switched on or off at set times) | days | Smith and models like it |
 | 4. Checkpointing | if memory requires | the largest models |
 
 Step 1 as built (2026-12-23): the backward pass is Rodas4, not BDF (one-step, so the jumps at measurement times
