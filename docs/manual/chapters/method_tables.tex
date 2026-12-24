@@ -29,11 +29,12 @@ Elowitz (2000) & 21 & 58 & 1 & 0.003 & 0.4 & $>$37 & 96\,152\,782$^{n}$ \\
 Brannmark (2010) & 22 & 43 & 1 & 0.04 & 1.5 & 5.0 & 8\,757\,843 \\
 Fiedler (2016) & 22 & 72 & 1 & 0.03 & 2.1 & 8.4 & 5\,838\,562 \\
 Borghans (1997) & 23 & 111 & 1 & 0.0007 & 0.04 & $>$28 & 138\,428\,820$^{n}$ \\
+Smith (2013) & 25 & 62 & 1 & 1.9 & 7.7 & 1.7 & 341\,718 \\
 Zhao (2020) & 28 & 82 & 1 & 0.02 & 3.4$^*$ & 3.0 & 13\,136\,764 \\
 Schwen (2014) & 30 & 286 & 1 & 0.2 & 3.0 & 0.7 & 1\,729\,945 \\
 \bottomrule
 \end{tabular}
-\caption{The three methods on the PEtab problems, run to completion: Metropolis until converged or stopped at its time limit (marked $>$; $^{n}$ not converged; $^{l}$ its final summary, and so its intervals, lost to a fault in the script, since fixed). Each time is a multiple of the profiles' time for that problem, measured on the same computer, so it does not depend on the computer. It compares the methods on one problem, not the problems with each other: the profiles take two directions per parameter, so their time grows with the number of parameters, while the bootstrap's 1000 refits do not, and a problem that is slow to simulate or whose refits are hard makes the bootstrap long. So SalazarCavazos (6 parameters, slow to simulate, 3 of them undetermined) has a larger bootstrap multiple than Sneyd (15 parameters). The profiles themselves took from under 0.1 s to 2 h 50 min (on three computers that differed in speed by up to about three times). Where the profiles took under a second, the multiples are rough.}
+\caption{The three methods on the PEtab problems, run to completion: Metropolis until converged or stopped at its time limit (marked $>$; $^{n}$ not converged; $^{l}$ its final summary, and so its intervals, lost to a fault in the script, since fixed). Each time is a multiple of the profiles' time for that problem, measured on the same computer, so it does not depend on the computer. It compares the methods on one problem, not the problems with each other: the profiles take two directions per parameter, so their time grows with the number of parameters, while the bootstrap's 1000 refits do not, and a problem that is slow to simulate or whose refits are hard makes the bootstrap long. So SalazarCavazos (6 parameters, slow to simulate, 3 of them undetermined) has a larger bootstrap multiple than Sneyd (15 parameters). The profiles themselves took from under 0.1 s to 9 h 18 min (on three computers that differed in speed by up to about three times). Where the profiles took under a second, the multiples are rough.}
 \label{tab:methodtimes}
 \end{table}
 

@@ -843,13 +843,16 @@ the results by \code{figures/make\_method\_tables.py}.
 \input{chapters/method_tables}
 
 \paragraph{Time.} Profiles took under 15 minutes on most problems, and from 40 minutes to 2.8 hours on five of the
-six largest: Zhao (28 parameters), Brannmark (22), Schwen (30), Elowitz (21, an oscillator) and Borghans (23, another
-oscillator); the bootstrap took from a fraction of a second to 4.3 hours (Schwen). Metropolis converged on most
-problems, in times from a second to 4 hours, but on four it did not converge at all: Oliveira (12 parameters) in 45
+seven largest: Zhao (28 parameters), Brannmark (22), Schwen (30), Elowitz (21, an oscillator) and Borghans (23, another
+oscillator); on Smith (25 parameters, but 133 species simulated in 35 experiments, slow to simulate) they took 9.3
+hours. The bootstrap took from a fraction of a second to 4.3 hours (Schwen), and 72 hours on Smith. Metropolis
+converged on most problems, in times from a second to 16 hours (Smith), but on four it did not converge at all: Oliveira (12 parameters) in 45
 hours, Okuonghae (16) in 35, and Elowitz (21) and Borghans (23) in 80, against minutes to three hours for their
 profiles. Profiles were the faster by a wide margin: in the median Metropolis took about 20 times as long, at least
-10 times as long on 12 of the 20 problems, and on the four above it gave no answer at all. It was the faster on two,
-Laske (3 minutes against 13 for the profiles) and Schwen (57 against 87), and within 3 to 8 times on four more. Its cost follows neither the size of the model nor how many parameters the data leave
+10 times as long on 12 of the 21 problems, and on the four above it gave no answer at all. It was the faster on two,
+Laske (3 minutes against 13 for the profiles) and Schwen (57 against 87), and less than 10 times as long on the
+other seven, Smith among them (1.7 times: on a model this slow to simulate, every method is slow, and the
+bootstrap the slowest, at 7.7 times the profiles). Its cost follows neither the size of the model nor how many parameters the data leave
 undetermined: Schwen, with 30 parameters, 17 of them undetermined, converged after 1.7 million iterations (under an
 hour), while Oliveira, with 12, had not after 337 million; Fujita (19 parameters), Fiedler (22) and Zhao (28)
 converged in 2.5, 1.1 and 2.1 hours. Profiles and the bootstrap always finished, in times set by the number of parameters and the cost of a
@@ -870,8 +873,8 @@ instead of being reported as converged.)
         Perelson's, 7 of Boehm's 9, all 13 of Laske's and of Bruno's: the intervals agree to within a few per cent of
         their width, 13 per cent at most in the median. Larger models whose data determine most of their parameters
         do the same for those parameters: Fiedler (14 of 22) and Schwen (13 of 30) within 4 per cent, and Zhao (22
-        of 28) nearly so, its bootstrap intervals 0.94 and its Metropolis intervals 1.11 of the profile's width in
-        the median. For the standard
+        of 28) and Smith (16 of 25) nearly so, their bootstrap intervals 0.94 and 1.18 and their Metropolis
+        intervals 1.11 and 0.99 of the profile's width in the median. For the standard
         deviation of the measurement noise the bootstrap tends to run a little low and Metropolis a little high, for
         the reasons given in section~\ref{sec:samplevalid}.
   \item \textbf{A parameter the data do not determine} (a dagger in the tables): the profile is open, and says so. The
@@ -945,8 +948,9 @@ instead of being reported as converged.)
         well the data determine its parameters. Its noise parameters are fixed at 1 in the problem's files, while the
         objective at the best fit, 7905 over 120 measurements, puts the typical misfit near 11 of those units. The
         noise is stated about eleven times too small, or the model cannot follow the data that closely, and either
-        way every interval above, from all three methods, is too narrow. Estimate the noise with the parameters
-        (section~\ref{sec:sigma}) before reading such intervals as uncertainties.
+        way every interval above, from all three methods, is too narrow. Smith's model is the same: its noise is
+        fixed at 1, and an objective of 20\,922 over 62 measurements puts the typical misfit near 26. Estimate the
+        noise with the parameters (section~\ref{sec:sigma}) before reading such intervals as uncertainties.
 \end{enumerate}
 \input{chapters/method_intervals}
 
@@ -977,7 +981,7 @@ them, they disagreed. The difficulty is the posterior, not the code, and a low R
 convergence: the chains can agree because they have all missed the same region.
 
 \paragraph{If a sample is needed.} Plan for a cost that cannot be known in advance. In the comparison above
-Metropolis converged on 16 of the 20 problems, in times from a second to 4 hours, and on the other four did not
+Metropolis converged on 17 of the 21 problems, in times from a second to 16 hours, and on the other four did not
 converge in 35 to 80 hours. Which kind a problem is did not follow from its size or from how many parameters the
 data leave undetermined (Schwen, 30 parameters, converged in under an hour; Oliveira, 12, had not in 45), and
 nothing seen before the run told them apart. The slow cases are posteriors with long, narrow valleys, or with
@@ -1033,7 +1037,7 @@ see where the time goes, and change one thing at a time. This section lists what
 and what each change costs, measured on the slowest problem of the comparison above, the model of insulin signalling of
 \citet{smith2013}: 133 species, 367 reactions and 3 events, 25 estimated parameters, and 62 measurements in 35
 experimental conditions. On a 12-thread computer its fit of 50 starts took 17 hours, its profiles 9 (after a first
-pass of 5 that found a better point), and its bootstrap of 1000 replicates about 70.
+pass of 5 that found a better point), its bootstrap of 1000 replicates 72, and Metropolis 16 (converged).
 
 \paragraph{Where the time goes.} Every method is made of local fits, and a local fit is made of steps. One step of the
 default optimizer (trust-region least squares) needs the residuals and their slopes with respect to every parameter,

@@ -524,6 +524,46 @@ Parameter & Profile & Bootstrap & Metropolis \\
 \toprule
 Parameter & Profile & Bootstrap & Metropolis \\
 \midrule
+\code{k1} & $8.57 \times 10^{-7}$ to $3.7 \times 10^{-4}$ & $3.49 \times 10^{-4}$ to $3.68 \times 10^{-4}$ & $8.02 \times 10^{-6}$ to $3.32 \times 10^{-4}$ \\
+\code{kminus1} $^\dagger$ & 343 to open & $1.17 \times 10^{6}$ to $1.21 \times 10^{6}$ & 24\,300 to $1.1 \times 10^{6}$ \\
+\code{k30f} & 0.188 to 0.197 & 0.187 to 0.198 & 0.188 to 0.197 \\
+\code{k30r} & $1.98 \times 10^{-4}$ to $2.07 \times 10^{-4}$ & $1.96 \times 10^{-4}$ to $2.1 \times 10^{-4}$ & $1.98 \times 10^{-4}$ to $2.07 \times 10^{-4}$ \\
+\code{k35f} & 73.5 to 84.8 & 72.6 to 85.3 & 73.3 to 84.6 \\
+\code{k7} & 15 to 16.6 & 13.6 to 17.5 & 15 to 16.6 \\
+\code{kminus7a} $^\dagger$ & 0.00869 to open & 0.00769 to 0.00875 & 0.00864 to 0.00875 \\
+\code{kminus7b} & $4.89 \times 10^{-8}$ to $5.15 \times 10^{-8}$ & $4.9 \times 10^{-8}$ to $5.2 \times 10^{-8}$ & $4.89 \times 10^{-8}$ to $5.15 \times 10^{-8}$ \\
+\code{k8} $^\dagger$ & $2.6 \times 10^{-4}$ to open & $2.24 \times 10^{-4}$ to $2.6 \times 10^{-4}$ & $2.59 \times 10^{-4}$ to $2.6 \times 10^{-4}$ \\
+\code{kminus8} & 7.03 to 7.61 & 6.4 to 7.9 & 7.03 to 7.61 \\
+\code{k42f} & $1.94 \times 10^{-4}$ to $2.57 \times 10^{-4}$ & $1.63 \times 10^{-4}$ to $4.7 \times 10^{-4}$ & $1.95 \times 10^{-4}$ to $2.57 \times 10^{-4}$ \\
+\code{k42r} $^\dagger$ & $4.83 \times 10^{-5}$ to open & $3.41 \times 10^{-5}$ to $5 \times 10^{-5}$ & $4.7 \times 10^{-5}$ to $5 \times 10^{-5}$ \\
+\code{k43f} & $5.24 \times 10^{-7}$ to $8.42 \times 10^{-6}$ & $5 \times 10^{-7}$ to $1.3 \times 10^{-5}$ & $5.93 \times 10^{-7}$ to $6.85 \times 10^{-6}$ \\
+\code{k43r} $^\dagger$ & $5 \times 10^{-6}$ to open & $5 \times 10^{-9}$ to $5 \times 10^{-5}$ & $3.69 \times 10^{-6}$ to $4.85 \times 10^{-5}$ \\
+\code{k32f} $^\dagger$ & 0.0577 to open & 0.0352 to 0.06 & 0.056 to 0.06 \\
+\code{k32r} & $5.41 \times 10^{-5}$ to $7.14 \times 10^{-5}$ & $4.3 \times 10^{-5}$ to $1.33 \times 10^{-4}$ & $5.39 \times 10^{-5}$ to $7.18 \times 10^{-5}$ \\
+\code{sc\_PI3K} & 2.74 to 2.83 & 2.74 to 2.83 & 2.74 to 2.83 \\
+\code{sc\_GLUT\_2B} & 0.00562 to 0.00566 & 0.00562 to 0.00567 & 0.00562 to 0.00566 \\
+\code{sc\_BINS} & 0.00179 to 0.00183 & 0.00179 to 0.00183 & 0.00179 to 0.00183 \\
+\code{sc\_PIRS} & 0.207 to 0.223 & 0.197 to 0.233 & 0.207 to 0.223 \\
+\code{sc\_PTP} $^\dagger$ & open to 1.88 & $1 \times 10^{-4}$ to 1.8 & $1.25 \times 10^{-4}$ to 1.06 \\
+\code{sc\_GLUT\_3B\_120} & 0.0252 to 0.0254 & 0.0251 to 0.0254 & 0.0252 to 0.0254 \\
+\code{sc\_GLUT\_3B\_240} & 0.0355 to 0.0358 & 0.0355 to 0.0358 & 0.0355 to 0.0358 \\
+\code{sc\_SOD2} $^\dagger$ & open to $1.1 \times 10^{-4}$ & $1 \times 10^{-4}$ to $1.18 \times 10^{-4}$ & $1 \times 10^{-4}$ to $1.11 \times 10^{-4}$ \\
+\code{sc\_FOXO1} $^\dagger$ & open to 0.00158 & $1 \times 10^{-4}$ to 0.00167 & $1.15 \times 10^{-4}$ to 0.00141 \\
+\bottomrule
+\end{tabular}
+}
+\caption{95\% intervals, Smith (2013): 25 parameters, 62 measurements.}
+\label{tab:int-Smith_BMCSystBiol2013}
+\end{table}
+
+\begin{table}[H]
+\centering
+\small
+\resizebox{\ifdim\width>\linewidth\linewidth\else\width\fi}{!}{%
+\begin{tabular}{llll}
+\toprule
+Parameter & Profile & Bootstrap & Metropolis \\
+\midrule
 \code{R\_Stage\_I\_Wuhan} $^\dagger$ & 1.44 to open & 38.4 to 100 & 2.24 to 91.4 \\
 \code{gamma\_1\_Stage\_I\_Wuhan} & 0.00323 to 0.845 & 0.0048 to 0.0104 & 0.00468 to 0.33 \\
 \code{gamma\_2\_Stage\_I\_Wuhan} & $7.89 \times 10^{-5}$ to 0.186 & 0.00103 to 0.0142 & $1.17 \times 10^{-4}$ to 0.0716 \\
