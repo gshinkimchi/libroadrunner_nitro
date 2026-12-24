@@ -227,8 +227,9 @@ class Problem:
     def gradient_method(self):
         """How gradients of the objective are computed (settable): 'forward' (default), forward sensitivities, one
         per estimated parameter that reaches the model; or 'adjoint', one backward run per condition whatever the
-        number of parameters, for conditions without events, delays, algebraic rules, pre-equilibration or
-        steady-state measurements (forward sensitivities for the others). Only the objective's gradient: methods
+        number of parameters, for conditions without delays, algebraic rules, pre-equilibration or steady-state
+        measurements (events and switches at fixed times are fine; forward sensitivities for the others, and for a
+        condition whose switch or trigger time moves with the parameters where it fires an event or jumps a rate). Only the objective's gradient: methods
         that need the residuals' Jacobian (trust-region least squares, Levenberg-Marquardt) always use forward
         sensitivities, so the adjoint pays with method='lbfgsb'."""
         return self._p.gradient_method

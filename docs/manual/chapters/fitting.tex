@@ -1172,11 +1172,18 @@ fits = p.fit(n_starts=20, method='lbfgsb')
 
 What it covers, and what it does not:
 \begin{itemize}
-  \item \textbf{Conditions.} A condition uses the adjoint unless its model has events, switches in rate laws
-    (\code{piecewise} or comparisons), delays, algebraic rules or random draws, or the condition is
-    pre-equilibrated or has steady-state measurements; those use forward sensitivities, and
-    \code{adjoint\_coverage()} says which and why. The two can be mixed in one problem. A backward run that fails
-    is redone forward, so an evaluation never fails because of it.
+  \item \textbf{Conditions.} A condition uses the adjoint unless the condition is pre-equilibrated or has
+    steady-state measurements, or its model has delays, algebraic rules, random draws, time breakpoints, delayed
+    events, events that resize compartments, or events that set a parameter to a value that depends on something.
+    Events at fixed times are undone on the way back ($\lambda$ jumps by the transpose of the assignments'
+    Jacobian), and so are inputs switched at fixed times (Smith's insulin, set to 0, then 499\,999, then 0).
+    Switches in rate laws need nothing where the rate is continuous, such as \code{piecewise(x - b, x > b, 0)}.
+    What the adjoint cannot follow is a switch or trigger whose time moves with the parameters (it depends on a
+    state, or on an estimated parameter) where an event fires or the rate jumps, such as a step input at an
+    estimated time; that is found during the run, and the condition is redone with forward sensitivities.
+    \code{adjoint\_coverage()} lists the conditions and the reasons known before a run. The two can be mixed in
+    one problem, and a backward run that fails for any reason is redone forward, so an evaluation never fails
+    because of it.
   \item \textbf{The objective's gradient only.} Trust-region least squares and Levenberg-Marquardt need the slope
     of every residual (the residual Jacobian), which an adjoint does not give; they, \code{residual\_jacobian},
     Fisher intervals and linear prediction bands always use forward sensitivities. The adjoint serves L-BFGS-B
@@ -1197,6 +1204,7 @@ Lucarelli (2018) & 84 & 0.70 s & 0.20 s & 3.5 times faster \\
 Lang (2024) & 294 & 42 s & 23 s & 1.8 times \\
 Bachmann (2011) & 113 & 1.0 s & 0.6 s & 1.6 times \\
 Raia (2011) & 39 & 0.027 s & 0.021 s & 1.3 times \\
+Smith (2013) & 25 & 8.4 s & 3.7 s & 2.3 times (3 events, an input) \\
 Boehm (2014) & 9 & 0.002 s & 0.004 s & 2 times slower \\
 \bottomrule
 \end{tabular}

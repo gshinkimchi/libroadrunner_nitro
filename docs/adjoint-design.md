@@ -170,7 +170,7 @@ sensitivities; fixed-time events were added back the same day (step 3b). Of the 
 | 1. Transposed solve, stored forward run, backward Rodas4, quadrature; no events, no pre-equilibration | done (604f95e) | Lucarelli 3.5x, Lang 1.8x, Bachmann 1.6x per gradient |
 | 2. Timing study on those six; `'auto'` for the profiles' and bootstrap's refits | days | the test of success |
 | 3. Pre-equilibration and steady-state measurements | days | four more large problems |
-| 3b. Events at fixed times (the trigger depends on time only: inputs switched on or off at set times) | days | Smith and models like it |
+| 3b. Events at fixed times (the trigger depends on time only: inputs switched on or off at set times) | done | Smith 2.3x per gradient (8.4 -> 3.7 s, one core) |
 | 4. Checkpointing | if memory requires | the largest models |
 
 Step 1 as built (2026-12-23): the backward pass is Rodas4, not BDF (one-step, so the jumps at measurement times
@@ -181,6 +181,20 @@ sensitivities (0.1 off the nominal parameters): median per-entry relative differ
 4e-5 (Lang; unchanged by a 10x tighter backward run, so set by the forward solution both share) and 3e-4 on one
 small Bachmann entry. Near an optimum, where the gradient is near zero, the absolute difference is what matters
 (Lucarelli: 8e-5 on entries of 1e-2).
+
+Step 3b as built (2026-12-24): events are recorded in the forward run with the state and parameters before
+them, and undone backwards: lambda- = (dx+/dx-)^T lambda+, lambda+ . dx+/dp into the quadrature, with the
+assignment derivatives from the switch tape the forward sensitivities use. Events that set parameters are
+inputs: their new values must depend on nothing (checked from the tape), and below the event the parameters
+in force before it are restored (Smith's Ins). A step cut short at an event keeps its polynomial's own reference
+time: overwriting it with the event's time gave errors of 1e-6 to 1e-4; with it fixed, the test model with two
+events agrees with forward sensitivities to 1e-10. Switches and triggers are checked per crossing during the run:
+the backward pass refuses (forward sensitivities) only where a comparison whose time moves with the parameters
+(a state's, or an estimated parameter's) crosses and an event fires or the rates jump. Smith's
+piecewise(PI345P3 - basal, PI345P3 > basal, 0) depends on a state but is continuous, so Smith is covered:
+35 of 35 conditions, gradient median per-entry difference 2e-8, largest 1.1e-6. Beer's step input at an estimated
+time (piecewise(0, time - tau < 0, 1)) is correctly refused at its crossing in every condition. Giordano keeps
+forward sensitivities (time breakpoints).
 
 ## Risks
 

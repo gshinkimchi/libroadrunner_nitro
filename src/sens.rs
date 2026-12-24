@@ -520,10 +520,58 @@ mod tests {
         let mut x = vec![0.0; times.len() * nx];
         assert!(m.simulate(&mut w, &times, 1e-11, 1e-15, &(0..nx as u32).collect::<Vec<_>>(), &mut x));
         let (mut lam0, mut quad) = (vec![0.0; nx], vec![0.0; 3]);
-        assert!(m.adjoint_backward(&mut w, &setup, &times, &c, 1e-11, &mut lam0, &mut quad));
+        assert!(m.adjoint_backward(&mut w, &setup, &times, &c, 1e-11, &[], &mut lam0, &mut quad));
         let adj = [quad[0], quad[1], quad[2], lam0[0]];
         for q in 0..4 {
             assert!((adj[q] - fwd[q]).abs() < 1e-7 * (1.0 + fwd[q].abs()), "q{q}: adjoint {} forward {}", adj[q], fwd[q]);
+        }
+    }
+
+    /// With events at fixed times (one between output times assigning S1 = S1 + k2 S2, one at an output time
+    /// halving S2; each alone, then both), the adjoint gradient of G = sum_t c_t . x(t) agrees with the forward
+    /// sensitivities' (which agreed with a finite difference in k2 to 2e-9).
+    #[test]
+    fn adjoint_matches_forward_sensitivities_with_events() {
+        let ev = |trig: &str, tg: &str, f: &str| crate::model::EventDef { trigger: trig.into(), delay: None, priority: None,
+            assign: vec![(tg.into(), f.into())], initial_value: true, persistent: true, use_trigger_values: false, div: vec![], rescale: vec![] };
+        for evs in [vec![ev("time >= 2.5", "S1", "S1 + k2*S2")], vec![ev("time >= 4", "S2", "0.5*S2")],
+                    vec![ev("time >= 2.5", "S1", "S1 + k2*S2"), ev("time >= 4", "S2", "0.5*S2")]] {
+        let m = Model::new(s(&["S1", "S2"]), vec![5.0, 0.0], vec![2.0, 2.0], s(&["J1", "J2"]),
+                           s(&["k1*S1/(Km+S1)", "k2*S2*(1+0*time) + k1*Km"]), vec![-1.0, 0.0, 1.0, -1.0],
+                           s(&["k1", "Km", "k2"]), vec![2.0, 0.5, 0.3],
+                           Rules { events: evs, ..Default::default() }).unwrap();
+        assert!(m.adjoint_supported());
+        let nx = m.nx;
+        let times: Vec<f64> = (0..7).map(|i| i as f64).collect();
+        let c: Vec<f64> = (0..times.len() * nx).map(|i| 0.3 + ((i * 7) % 5) as f64 * 0.4 - 0.8 * (i % 2) as f64).collect();
+        let outs: Vec<u32> = (0..nx as u32).collect();
+        let (rtol, atol) = (1e-11, 1e-15);
+        // forward: directions k1, Km, k2 and S1's initial value
+        let setup = std::sync::Arc::new(sens_setup(&m, &[0, 1, 2]));
+        let nd = 4;
+        let mut st = m.sens_state(setup.clone(), nd);
+        for f in 0..3 { st.c[f * 3 + f] = 1.0; }
+        st.s[3 * nx] = 1.0;
+        let mut w = m.work();
+        m.load(&mut w, &[], &[]);
+        w.sens = Some(Box::new(st));
+        let mut x = vec![0.0; times.len() * nx];
+        assert!(m.simulate_sens(&mut w, &times, rtol, atol, &outs, &mut x));
+        let so = &w.sens.as_deref().unwrap().out;
+        let fwd: Vec<f64> = (0..nd).map(|f| (0..times.len()).map(|t| (0..nx).map(|i| c[t * nx + i] * so[(t * nd + f) * nx + i]).sum::<f64>()).sum()).collect();
+        // adjoint
+        let mut w = m.work();
+        m.load(&mut w, &[], &[]);
+        w.traj = Some(Box::default());
+        let mut x2 = vec![0.0; times.len() * nx];
+        assert!(m.simulate(&mut w, &times, rtol, atol, &outs, &mut x2));
+        let (mut lam0, mut quad) = (vec![0.0; nx], vec![0.0; 3]);
+        assert!(m.adjoint_backward(&mut w, &setup, &times, &c, rtol, &vec![false; m.n_comparisons()], &mut lam0, &mut quad));
+        let adj = [quad[0], quad[1], quad[2], lam0[0]];
+        // measured 1e-11 to 1e-9 relative (a cut step's polynomial read about the wrong time gave 1e-6 to 1e-4)
+        for q in 0..4 {
+            assert!((adj[q] - fwd[q]).abs() < 1e-8 * (1.0 + fwd[q].abs()), "q{q}: adjoint {} forward {} (all: {adj:?} vs {fwd:?})", adj[q], fwd[q]);
+        }
         }
     }
 

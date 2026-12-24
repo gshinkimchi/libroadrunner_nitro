@@ -89,7 +89,7 @@ impl Model {
     /// Returns None if a cascade does not terminate, else whether any event executed.
     pub(super) fn events_at(&self, w: &mut Work, t: f64) -> Option<bool> {
         let nx = self.nx;
-        let Work { rr, rf, ra, s, prev, prevc, pend, tmp, hist, rng, v, f0, yn, dy, sens, .. } = w;
+        let Work { rr, rf, ra, s, prev, prevc, pend, tmp, hist, rng, v, f0, yn, dy, sens, traj, .. } = w;
         let mut fired = false;
         for _ in 0..10_000 {
             self.aux_at(hist, ra, s, t);
@@ -153,6 +153,12 @@ impl Model {
                     .map(|(m, &(_, a, what))| (a, what, st.swr[setup.sw.outs[off + m] as usize])).collect(),
                     setup.rs_at.iter().enumerate().filter(|(_, &(ee, _, _))| ee as usize == e)
                     .map(|(m, &(_, a, what))| (a, what, st.swr[setup.sw.outs[roff + m] as usize])).collect()));
+            }
+            // adjoint: the event and the state before it (the backward pass undoes it); what it cannot undo
+            if let Some(tr) = traj.as_deref_mut() {
+                if ev.delay.is_some() || !ev.rescale.is_empty() { tr.broken = true; }
+                let np = self.pnames.len();
+                tr.push_event(t, e, s, &rr[nx..nx + np]);
             }
             tmp.clear();
             if ev.uvftt { tmp.extend(vals) } else { tmp.extend(ev.asg.iter().map(|&(_, r)| ra[r as usize])) }

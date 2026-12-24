@@ -84,3 +84,15 @@ Backward rtol as a multiple of the forward rtol (per-entry relative errors as in
   => kept at x 1: Lang's largest error (3.8e-5) does not move, so it comes from the forward solution both share.
 Before clipping backward steps at the forward steps' starts (and with the 1e-3 tolerance), Bachmann's worst
 conditions took 4944 to 20806 backward steps with 3644 to 15302 rejected, against 197 to 333 forward steps.
+
+== 8. Step 3b: fixed-time events (adjoint_errors.py; desktop, one core, 0.1 off nominal; 2026-12-24) ==
+Smith_BMCSystBiol2013      median 2.1e-08 90% 7.4e-07 max 1.1e-06  adjoint 3.66 s   (forward 8.4 s since step 0)
+  adjoint_coverage: 35 of 35 conditions (3 events setting the input Ins; piecewise(PI345P3 - basal, ...) continuous)
+Beer_MolBioSystems2014: every condition redone forward at its first crossing of piecewise(0, time - tau < 0, 1)
+  (tau estimated: the rates jump at a time that moves with the parameters), as intended.
+Giordano_Nature2020: forward (time breakpoints in rate laws).
+No change on the step-1 problems: Lucarelli median 1.1e-08 90% 5.1e-07 max 7.5e-06 (0.25 s); Bachmann 2.2e-08,
+8.3e-07, 2.6e-04 (0.59 s); Raia 1.0e-08, 2.9e-07, 1.3e-06 (0.02 s).
+Test model (sens.rs adjoint_matches_forward_sensitivities_with_events), two fixed-time events, each alone and both:
+adjoint against forward 6e-11 to 1.2e-9 relative; forward against a finite difference in k2 2e-9. Before the fix
+keeping a cut step's polynomial reference time: 2e-6 to 4.5e-5.

@@ -336,8 +336,8 @@ enum Slot { Const(f64), Par(usize, f64), Expr(usize, f64) }
 pub enum Gradient {
     /// forward sensitivities: one direction per free parameter that reaches the model
     Forward,
-    /// adjoint sensitivities where a condition allows them (no events, delays, algebraic rules, pre-equilibration
-    /// or steady-state measurements), forward sensitivities elsewhere
+    /// adjoint sensitivities where a condition allows them (events and switches at fixed times only; no delays,
+    /// algebraic rules, pre-equilibration or steady-state measurements), forward sensitivities elsewhere
     Adjoint,
 }
 
@@ -1171,21 +1171,31 @@ impl Problem {
 
     /// Whether condition `c` can take an adjoint gradient: no pre-equilibration, no steady-state measurements, a
     /// model the adjoint supports, and BDF (the interpolant the backward pass reads).
-    fn adjoint_condition(&self, c: &Cond) -> bool {
-        c.pre.is_none() && c.nfin == c.times.len() && self.model_of(c.model).adjoint_supported()
-            && self.rtol < crate::model::BDF_BELOW_RTOL
+    fn adjoint_condition(&self, c: &Cond) -> bool { self.adjoint_refusal(c).is_none() }
+
+    /// Why condition `c` takes forward sensitivities under gradient_method 'adjoint', if it does.
+    fn adjoint_refusal(&self, c: &Cond) -> Option<String> {
+        if self.rtol >= crate::model::BDF_BELOW_RTOL { return Some("rtol at or above 2e-5 (Rodas4, not BDF)".into()); }
+        if c.pre.is_some() { return Some("pre-equilibration".into()); }
+        if c.nfin < c.times.len() { return Some("steady-state measurements".into()); }
+        if let Some(why) = self.model_of(c.model).adjoint_unsupported() { return Some(why.into()); }
+        // Event triggers and switches in rate laws: checked in the run (adjoint_backward's `moving`), where only a
+        // crossing whose time moves with the parameters and that fires an event or makes the rates jump is refused
+        let setup = self.sens_setup(c.model);
+        // events that set parameters: only inputs (a value no state or estimated parameter moves, into a parameter
+        // no estimated parameter moves)
+        for (e, a, _) in self.model_of(c.model).event_param_assignments() {
+            if setup.ev_at.iter().any(|&(ee, aa, _)| ee as usize == e && aa as usize == a) {
+                return Some("events that assign parameters values depending on the states or estimated parameters".into());
+            }
+        }
+        None
     }
 
     /// Per simulated condition (in order): None if its gradient can be adjoint, else why it uses forward
     /// sensitivities.
     pub fn adjoint_coverage(&self) -> Vec<(String, Option<String>)> {
-        self.conds.iter().map(|c| {
-            let why = if self.rtol >= crate::model::BDF_BELOW_RTOL { Some("rtol at or above 2e-5 (Rodas4, not BDF)".to_string()) }
-                else if c.pre.is_some() { Some("pre-equilibration".into()) }
-                else if c.nfin < c.times.len() { Some("steady-state measurements".into()) }
-                else { self.model_of(c.model).adjoint_unsupported().map(|s| s.to_string()) };
-            (c.id.clone(), why)
-        }).collect()
+        self.conds.iter().map(|c| (c.id.clone(), self.adjoint_refusal(c))).collect()
     }
 
     /// `condition_with`, falling back to forward sensitivities if an adjoint run fails.
@@ -1437,6 +1447,17 @@ impl Problem {
             }
         }
         if let Some(data) = adj {
+            // a parameter an event sets must not depend on the estimated ones before it either (its derivative would
+            // change at the event, which the backward pass does not carry): else forward sensitivities
+            if self.asg.iter().any(|&(k, _)| dpre[k * nf..(k + 1) * nf].iter().any(|&d| d != 0.0)) { return Err(ADJ_FAILED.into()); }
+            // the comparisons whose crossing times move with the estimated parameters: those of a state, and those
+            // of a parameter that depends on the estimated ones (Smith's `time >= t_ins` does not)
+            let setup = self.sens_setup(c.model);
+            let moved = |k: usize| dpre[k * nf..(k + 1) * nf].iter().any(|&d| d != 0.0);
+            let mut moving = vec![false; m.n_comparisons()];
+            for &(cq, what) in &setup.sw_at {
+                if what != u32::MAX && ((what as usize) < nx || moved(self.dir_ks[what as usize - nx])) { moving[cq as usize] = true; }
+            }
             // the seeds: d nllh / d x at each output time, through the observables and noise of its measurements
             seeds.clear();
             seeds.resize(c.nfin * nx, 0.0);
@@ -1448,7 +1469,7 @@ impl Problem {
             lam0.resize(nx, 0.0);
             quad.clear();
             quad.resize(nk, 0.0);
-            let ok = m.adjoint_backward(w, &self.sens_setup(c.model), fin, seeds, self.rtol, lam0, quad);
+            let ok = m.adjoint_backward(w, &setup, fin, seeds, self.rtol, &moving, lam0, quad);
             *traj = w.traj.take();
             if !ok { return Err(ADJ_FAILED.into()); }
             // dnllh/dtheta (state part) = sum_q quad_q dp_q/dtheta + lambda(t0) . dx0/dtheta
