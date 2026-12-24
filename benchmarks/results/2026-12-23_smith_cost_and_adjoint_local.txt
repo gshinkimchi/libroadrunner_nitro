@@ -1,0 +1,86 @@
+Measurements run on the desktop (Windows 10, one thread unless stated) and Theo, 2026-12-22 and 2026-12-23,
+whose only record is their printed output, copied here verbatim. Scripts in benchmarks/smith_cost and benchmarks.
+Smith_BMCSystBiol2013: 133 species, 367 reactions, 391 model parameters, 3 events, 25 estimated (16 rate
+constants, 9 observable scale factors sc_*), 62 measurements in 35 conditions; best fit 20922.144043 (TyComputer).
+
+== 1. One simulation (time_simulation.py; Theo, one thread, engine 8429eb6) ==
+parameters 25
+objective at published parameters: 888198; seconds per evaluation: 0.185 0.173 0.173 0.185 0.172
+gradient seconds: 7.846 10.302 10.327
+random point 0: objective 7.22432e+17, 0.236 s
+random point 1: objective 1.03749e+15, 0.494 s
+random point 2: objective 1.27297e+15, 0.407 s
+random point 3: objective 1.42769e+11, 0.479 s
+random point 4: objective 1.14488e+15, 0.505 s
+
+== 2. Gradient cost against the number of free parameters, the rest fixed at the best fit (gradient_scaling.py;
+   desktop, one thread, engine 8429eb6: before step 0) ==
+full problem: objective 20922.1440, 0.423 s (min) 0.425 (median)
+ 1 free: objective 20922.1440 in 0.422 s; gradient 2.466 s min, 2.496 median = 5.8 objectives
+ 5 free: objective 20922.1440 in 0.421 s; gradient 3.810 s min, 3.823 median = 9.0 objectives
+12 free: objective 20922.1440 in 0.422 s; gradient 6.101 s min, 6.128 median = 14.5 objectives
+25 free: objective 20922.1440 in 0.428 s; gradient 10.468 s min, 10.508 median = 24.5 objectives
+=> 2.1 s fixed (Jacobian and factorization at every step) + 0.33 s per parameter: forward sensitivities cost about
+   one simulation per parameter, as forward finite differences (26 simulations) would.
+
+== 3. Integrator tolerance at the best fit (integrator_tolerance.py; desktop, one thread, before step 0) ==
+rtol 1e-08 atol 1e-12: objective 20922.144004 (+0.00e+00), 0.449 s; gradient 10.616 s, relative error 0.0e+00
+rtol 1e-07 atol 1e-11: objective 20922.144681 (+6.78e-04), 0.332 s; gradient 7.667 s, relative error 6.8e-05
+rtol 1e-06 atol 1e-10: objective 20922.161871 (+1.79e-02), 0.269 s; gradient 5.675 s, relative error 9.9e-04
+rtol 1e-06 atol 1e-12: objective 20922.105242 (-3.88e-02), 0.274 s; gradient 5.809 s, relative error 1.0e-03
+rtol 1e-05 atol 1e-09: objective 20921.608704 (-5.35e-01), 0.218 s; gradient 4.244 s, relative error 9.5e-03
+
+== 4. The 9 scale factors (scale_factors.py; desktop, one thread, before step 0) ==
+kinetic 16 scale factors 9
+16 kinetic only: objective 0.427 s, gradient 7.478 s
+all 25: objective 0.426 s, gradient 10.517 s
+=> 29% of the gradient spent on sensitivity directions that are identically zero (the motive for step 0)
+
+== 5. Step 0 on Smith (step0_identical.py; desktop, one thread; installed engine vs cee150b) ==
+before: objective 20922.1440035495, gradient 10.524 s (min of 3)
+after:  objective 20922.1440035495, gradient 8.421 s (min of 3)
+gradient max abs diff 0.0, identical True; residual Jacobian (62, 25) identical True, max diff 0.0
+(The whole collection: 2026-12-23_gradients_step0/comparison.txt, 33 of 33 identical.)
+
+== 6. Adjoint gradients against forward (adjoint_check.py; desktop, one thread, engine 604f95e) ==
+Columns: problem, point (the nominal parameters, or 0.1 away on every parameter's scale), free parameters,
+objective, largest |difference| over the largest |forward entry|, times of one gradient.
+Boehm_JProteomeRes2014       nominal    9 free  objective same  max |diff| / max |g| 6.2e-05 (at 5: 0.00789963 vs 0.00789618)  forward 0.002 s  adjoint 0.004 s
+Boehm_JProteomeRes2014       moved      9 free  objective same  max |diff| / max |g| 3.6e-08 (at 3: 365.963 vs 365.963)  forward 0.002 s  adjoint 0.004 s
+Raia_CancerResearch2011      nominal   39 free  objective same  max |diff| / max |g| 4.7e-06 (at 7: 9.1872 vs 9.18725)  forward 0.027 s  adjoint 0.021 s
+Raia_CancerResearch2011      moved     39 free  objective same  max |diff| / max |g| 6.0e-09 (at 16: -524.597 vs -524.597)  forward 0.027 s  adjoint 0.021 s
+Lucarelli_CellSystems2018    nominal   84 free  objective same  max |diff| / max |g| 9.6e-04 (at 36: -0.0144216 vs -0.0145042)  forward 0.626 s  adjoint 0.175 s
+Lucarelli_CellSystems2018    moved     84 free  objective same  max |diff| / max |g| 7.9e-08 (at 37: 1112.79 vs 1112.79)  forward 0.704 s  adjoint 0.198 s
+Bachmann_MSB2011             nominal  113 free  objective same  max |diff| / max |g| 2.7e-05 (at 6: 0.0086647 vs 0.00867157)  forward 0.661 s  adjoint 0.636 s
+Bachmann_MSB2011             moved    113 free  objective same  max |diff| / max |g| 7.5e-08 (at 14: 9.91642 vs 9.91639)  forward 1.008 s  adjoint 0.668 s
+Beer_MolBioSystems2014       nominal   72 free  objective same  max |diff| / max |g| 0.0e+00 (at 0: 0.0717866 vs 0.0717866)  forward 0.255 s  adjoint 0.264 s
+Beer_MolBioSystems2014       moved     72 free  objective same  max |diff| / max |g| 0.0e+00 (at 0: 116053 vs 116053)  forward 0.287 s  adjoint 0.215 s
+Lang_PLOSComputBiol2024      nominal  294 free  objective same  max |diff| / max |g| 2.3e-15 (at 10: 113709 vs 113709)  forward 39.824 s  adjoint 22.423 s
+Lang_PLOSComputBiol2024      moved    294 free  objective same  max |diff| / max |g| 8.2e-17 (at 155: -3187.03 vs -3187.03)  forward 47.089 s  adjoint 28.966 s
+Beer and Giordano: every condition falls back to forward (adjoint_coverage: "switches (piecewise or comparisons)
+in rate laws"); Bachmann 36 of 36, Lucarelli 16 of 16, Lang 1 of 1 conditions adjoint. Lang's max |g| is a direct
+(observable-only) entry, so its first column hides the adjoint's entries; per entry, below.
+
+Per-entry relative error of the entries the adjoint changes, 0.1 off the nominal parameters (adjoint_errors.py):
+Lang_PLOSComputBiol2024    changed 257: |g| from 1.4e-19 to 1.5e+04; relative error median 6.5e-07, 90% 7.8e-06, max 3.8e-05 (|g| there 2.3e+01)
+Bachmann_MSB2011           changed  27: |g| from 3.2e-04 to 3.8e+02; relative error median 2.2e-08, 90% 8.3e-07, max 2.6e-04 (|g| there 4.1e-02)
+Lucarelli_CellSystems2018  changed  72: |g| from 1.3e-01 to 5.9e+03; relative error median 1.1e-08, 90% 5.1e-07, max 7.5e-06 (|g| there 1.7e+00)
+One-core times of the same gradients: Lang forward 42.23 s, adjoint 23.15 s; Lucarelli 0.69, 0.21 s; Bachmann 0.66, 0.59 s.
+
+== 7. Tuning the backward run (Bachmann_MSB2011, 0.1 off nominal, one core; temporary switches since removed) ==
+Absolute tolerance of lambda as a multiple of rtol x the largest seed, with and without the time-derivative term
+(steps over all 36 conditions; forward gradient 0.66 s):
+  1e-3, with dF/ds:     time 2.71 s, max rel diff 3.3e-08, backward steps 122928, rejected 47912
+  1e-3, without dF/ds:  time 61.56 s, max rel diff 3.9e-06, backward steps 2596296, rejected 731
+  1,    with dF/ds:     time 0.60 s, max rel diff 7.5e-08, backward steps 39591, rejected 1173   <- chosen
+  1,    without dF/ds:  time 47.32 s, max rel diff 3.8e-06, backward steps 2006812, rejected 693
+  10,   with dF/ds:     time 0.54 s, max rel diff 3.1e-07, backward steps 34414, rejected 895
+  100,  with dF/ds:     time 0.53 s, max rel diff 5.7e-06, backward steps 30802, rejected 735
+Backward rtol as a multiple of the forward rtol (per-entry relative errors as in 6; adjoint time):
+  x 0.1:  Bachmann median 9.8e-09 90% 2.0e-07 max 9.7e-06, 1.19 s; Lucarelli 4.8e-09, 9.1e-08, 7.6e-07, 0.29 s;
+          Lang 6.2e-07, 7.6e-06, 3.8e-05, 36.41 s
+  x 0.01: Bachmann 8.2e-09, 8.5e-08, 1.7e-05, 2.26 s; Lucarelli 3.5e-09, 3.0e-08, 1.9e-07, 0.42 s;
+          Lang: the backward run failed (fell back to forward)
+  => kept at x 1: Lang's largest error (3.8e-5) does not move, so it comes from the forward solution both share.
+Before clipping backward steps at the forward steps' starts (and with the 1e-3 tolerance), Bachmann's worst
+conditions took 4944 to 20806 backward steps with 3644 to 15302 rejected, against 197 to 333 forward steps.
