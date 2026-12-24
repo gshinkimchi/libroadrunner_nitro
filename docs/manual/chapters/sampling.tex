@@ -1063,6 +1063,14 @@ about as much as 25 simulations, the same as forward finite differences would, a
 sensitivities are where the time goes, but they are not wasted: the cost of a step grows with the number of
 estimated parameters, and that number is the first thing to look at.
 
+The table was measured before the engine stopped integrating sensitivities for parameters that never enter the
+model's equations: observable scale factors and offsets, and noise parameters. Their state sensitivities are zero,
+yet each cost as much as any other. Smith's 9 scale factors took 29\% of its gradient; without them a step takes
+8.4~s instead of 10.5, with the same gradient to the last bit (on Bachmann's model, 113 parameters, a gradient now
+takes a seventh of its former time). Only the parameters of the model's equations count against the step, here 16.
+For many parameters of the equations, adjoint gradients (section~\ref{sec:adjoint}) make the cost of a gradient
+independent of their number.
+
 A local fit from near the best point took 30 to 75 steps (10 to 20 minutes on one core). Bootstrap replicates
 differed more: 12 of them, fitted side by side, took from 3 to 54 minutes each, 20 in the mean. None had failed; the
 slow ones had travelled furthest from the fit, one parameter by more than a factor of 1000, along directions the
@@ -1077,7 +1085,11 @@ profiles, which name those parameters, are the better first run.
 Setting & Where & Effect on Smith \\
 \midrule
 estimated parameters & the parameters given to \code{fit\_model} or \code{ModelFitter}; \code{estimate} in a PEtab parameter table
-  & each costs 0.33 s of every 10.5 s step: 12 instead of 25 would take a step to about 6 s \\
+  & each parameter of the model's equations costs about 0.33 s of every step; scales, offsets and noise parameters
+  almost nothing \\
+gradient method & \code{p.gradient\_method = 'adjoint'}, with \code{method='lbfgsb'} (section~\ref{sec:adjoint})
+  & a gradient whose cost does not grow with the number of parameters; Smith's events keep it on forward
+  sensitivities \\
 integrator tolerance & \code{p.rtol}, \code{p.atol} (default $10^{-8}$, $10^{-12}$) & $10^{-7}$: 1.3 times faster, the objective
   changed by 0.0007; $10^{-6}$: 1.9 times faster, changed by 0.02 to 0.04 \\
 optimizer & \code{method=} of \code{fit}, \code{profile} and \code{bootstrap} & trust-region and Levenberg-Marquardt about
@@ -1141,7 +1153,8 @@ L-BFGS-B (\code{'lbfgsb'}) & over 8500 s & 82 to 186 & 20 922.24 to 20 922.34 \\
 The two least-squares methods are about equal, each the faster from some starts. L-BFGS-B sees only the gradient of
 the objective, where they see the slope of every residual, so it needs more steps of the same cost and stopped a
 little short (one of its fits was stopped at an hour). It would gain only if its gradient were much cheaper than the
-residuals' slopes, as adjoint sensitivities would make it; they are not available yet. A derivative-free method
+residuals' slopes, as adjoint gradients make it (section~\ref{sec:adjoint}; not for Smith, whose events keep it on
+forward sensitivities). A derivative-free method
 (\code{'nelder-mead'}) needs no sensitivities, but in 25 dimensions it needs thousands of simulations where these
 need tens of steps: try it only on a model whose simulations cannot be differentiated.
 
