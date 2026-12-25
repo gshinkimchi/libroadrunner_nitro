@@ -1,0 +1,224 @@
+// Ngoun K, Alvarez N, Awad A, Ryu H (2026) Immune dysregulation in COVID-19: Mathematical modeling of the
+// within-host dynamics. Math Biosci Eng 23(4): 987-1049. doi:10.3934/mbe.2026038 (CC BY 4.0)
+// 
+// 23 delay differential equations of a SARS-CoV-2 infection of the lung, mild-disease parameter set,
+// and one accumulated output (I_killed_K). Delays: delay(S, tau_I), delay(V, tau_I), delay(I, tau_T).
+// Before day 0 every state has its starting value.
+// 
+// Rates: Eqs (2.1)-(2.23) of the article; the equation of R has 2*IC_50_N where Eq (2.4) prints IC_50_N,
+// as in the authors' MATLAB code (github.com/kngoun/COVID_Lung_Immune_Model, commit ffc389108238;
+// no licence stated), which was read and not run. Values: see extraction.yaml, which gives the source of each.
+// Units: cells 1e9 cells/ml, virus log10(copies/ml), cytokines pg/ml (G-CSF ng/ml), time days.
+model ngoun_2026_covid19_immune_dysregulation
+
+  species V, S, I, R, D, MPhi_I, MPhi_R, K, T, M, N, L_U, L_B, F_U, F_B, Gamma_U, Gamma_B, alpha_U, alpha_B, G_U, G_B, C_U, C_B, I_killed_K;
+
+  // quantities defined by a formula
+  C_BF := C_B/(A_C*N);
+  A_L := stoch*MM_L/avo*(R_L_M + R_L_N + R_L_T)/5000*1e21;
+  A_G := stoch*MM_G/avo*R_G_M/5000*1e21;
+  A_C := stoch_A_C*MM_C/avo*R_C_N/5000*1e18;
+  A_F := stoch*MM_F/avo*(R_F_T + R_F_I)/5000*1e21;
+  A_Gamma := stoch*MM_Gamma/avo*(R_Gamma_T + R_Gamma_I + R_Gamma_MPhi)/5000*1e21;
+  A_alpha := stoch*MM_alpha/avo*(R_alpha_I + R_alpha_T + R_alpha_M + R_alpha_MPhi + R_alpha_K)/5000*1e21;
+
+  // rates
+  V' = phat*I - del_V_MPhi*MPhi_I*V - del_V_N*N*V - d_V*V;
+  S' = lam_S*(1 - (S + I + R + D)/Smax)*S - beta*S*V - rho*del_N*S*N^h_N/(N^h_N + IC_50_N^h_N);
+  I' = beta/2*(eps_F_I/(F_B + eps_F_I) + eps_Gamma_I/(Gamma_B + eps_Gamma_I))*delay(S, tau_I)*delay(V, tau_I) - (del_I_K*K*I/(K + eps_I_K))*(eps_K_L/(L_B + eps_K_L)) - del_N*I*N^h_N/(N^h_N + IC_50_N^h_N) - del_I_MPhi*MPhi_I*I - del_I_T*T*I - d_I*I;
+  R' = lam_S*(1 - (S + I + R + D)/Smax)*R + beta/2*(F_B/(F_B + eps_F_I) + Gamma_B/(Gamma_B + eps_Gamma_I))*delay(S, tau_I)*delay(V, tau_I) - rho*del_N*R*N^h_N/(N^h_N + (2*IC_50_N)^h_N);
+  D' = d_I*I + del_N*(rho*S + rho*R + I)*N^h_N/(N^h_N + IC_50_N^h_N) + del_I_MPhi*MPhi_I*I + del_I_T*T*I - d_D*D + (del_MPhi_D - del_D_MPhi)*(MPhi_R + MPhi_I)*D + (del_I_K*K*I/(K + eps_I_K))*(eps_K_L/(L_B + eps_K_L)) + (del_MPhi*Gamma_B*alpha_B/(Gamma_B*alpha_B + eps_Gamma_alpha))*MPhi_I;
+  MPhi_I' = a_I_MPhi*MPhi_R*(I + D) + p_MPhi_I_G*G_B^h_M_MPhi*M/(G_B^h_M_MPhi + eps_G_MPhi^h_M_MPhi) + (p_MPhi_I_L*L_B*M/(L_B + eps_L_MPhi))*(eps_alpha_MPhi^h_MPhi_alpha/(alpha_B^h_MPhi_alpha + eps_alpha_MPhi^h_MPhi_alpha)) - del_MPhi_D*D*MPhi_I - d_MPhi_I*MPhi_I - lam_MPhi*(1 - MPhi_R/MPhi_max)*MPhi_I/(V + eps_V_MPhi) - (del_MPhi*Gamma_B*alpha_B/(Gamma_B*alpha_B + eps_Gamma_alpha))*MPhi_I;
+  MPhi_R' = -a_I_MPhi*MPhi_R*(I + D) - del_MPhi_D*D*MPhi_R + lam_MPhi*(1 - MPhi_R/MPhi_max)*MPhi_I/(V + eps_V_MPhi) - d_MPhi_R*MPhi_R;
+  K' = K_prod_star*KR + p_K_A*alpha_B*K/(alpha_B + eps_K_A) - d_K*K;
+  T' = p_T_I*delay(I, tau_T)*eps_L_T/(L_B + eps_L_T) + p_T_F*F_B*T/(F_B + eps_F_T) - (del_T_K*T*K/(K + eps_T_K))*(eps_K_L/(L_B + eps_K_L)) - d_T*T;
+  M' = (M_prod_star + (psi_M_max - M_prod_star)*G_B^h_M/(G_B^h_M + eps_G_M^h_M))*MR + p_M_I*I*M/(I + eps_I_M) - p_MPhi_I_G*G_B^h_M_MPhi*M/(G_B^h_M_MPhi + eps_G_MPhi^h_M_MPhi) - (p_MPhi_I_L*L_B*M/(L_B + eps_L_MPhi))*(eps_alpha_MPhi^h_MPhi_alpha/(alpha_B^h_MPhi_alpha + eps_alpha_MPhi^h_MPhi_alpha)) - d_M*M;
+  N' = (N_prod_star + (psi_N_max - N_prod_star)*(C_BF - C_BF_star)/(C_BF - C_BF_star + eps_C_N))*NR + p_N_L*L_B/(L_B + eps_L_N) - d_N*N;
+  L_U' = p_L_I*I/(I + eta_L_I) + p_L_MPhi*MPhi_I/(MPhi_I + eta_L_MPhi) + p_L_M*M/(M + eta_L_M) - k_lin_L*L_U - k_B_L*((M + N + T)*A_L - L_B)*L_U + k_U_L*L_B;
+  L_B' = -k_int_L*L_B + k_B_L*((M + N + T)*A_L - L_B)*L_U - k_U_L*L_B;
+  F_U' = p_F_I*I/(I + eta_F_I) + p_F_MPhi*MPhi_I/(MPhi_I + eta_F_MPhi) + p_F_M*M/(M + eta_F_M) - k_lin_F*F_U - k_B_F*((I + T)*A_F - F_B)*F_U + k_U_F*F_B;
+  F_B' = -k_int_F*F_B + k_B_F*((I + T)*A_F - F_B)*F_U - k_U_F*F_B;
+  Gamma_U' = p_Gamma_T*T/(T + eta_Gamma_T) + p_Gamma_K*K/(K + eta_Gamma_K) - k_lin_Gamma*Gamma_U - k_B_Gamma*((I + T + MPhi_I)*A_Gamma - Gamma_B)*Gamma_U + k_U_Gamma*Gamma_B;
+  Gamma_B' = -k_int_Gamma*Gamma_B + k_B_Gamma*((I + T + MPhi_I)*A_Gamma - Gamma_B)*Gamma_U - k_U_Gamma*Gamma_B;
+  alpha_U' = p_alpha_T*T/(T + eta_alpha_T) + p_alpha_MPhi*MPhi_I/(MPhi_I + eta_alpha_MPhi) + p_alpha_M*M/(M + eta_alpha_M) + p_alpha_K*K/(K + eta_alpha_K) - k_lin_alpha*alpha_U - k_B_alpha*((I + T + MPhi_I + K + M)*A_alpha - alpha_B)*alpha_U + k_U_alpha*alpha_B;
+  alpha_B' = -k_int_alpha*alpha_B + k_B_alpha*((I + T + MPhi_I + K + M)*A_alpha - alpha_B)*alpha_U - k_U_alpha*alpha_B;
+  G_U' = p_G_MPhi_I*MPhi_I/(MPhi_I + eta_G_MPhi) + p_G_M*M/(M + eta_G_M) - k_lin_G*G_U - k_B_G*(M*A_G - G_B)*G_U + k_U_G*G_B;
+  G_B' = -k_int_G*G_B + k_B_G*(M*A_G - G_B)*G_U - k_U_G*G_B;
+  C_U' = p_C_M*M/(M + eta_C_M) - k_lin_C*C_U - k_B_C*(N*A_C - C_B)*C_U^stoch_C + k_U_C*C_B;
+  C_B' = -k_int_C*C_B + k_B_C*(N*A_C - C_B)*C_U^stoch_C - k_U_C*C_B;
+  I_killed_K' = (del_I_K*K*I/(K + eps_I_K))*(eps_K_L/(L_B + eps_K_L));
+
+  // initial values (also the value of every state before day 0)
+  V = 4.5;
+  S = 0.16;
+  I = 0.0;
+  R = 0.0;
+  D = 0.0;
+  MPhi_I = 1.5046206848652355e-06;
+  MPhi_R = 2.7283511269276393e-05;
+  K = 7.15e-05;
+  T = 0.00011040000000000001;
+  M = 0.0004;
+  N = 0.00526;
+  L_U = 1.1;
+  L_B = 1.448846778029281e-06;
+  F_U = 0.015;
+  F_B = 1.1161413428842254e-08;
+  Gamma_U = 0.91;
+  Gamma_B = 1.4319999999999999e-07;
+  alpha_U = 0.7;
+  alpha_B = 1.3175495011177668e-06;
+  G_U = 2.43;
+  G_B = 1.6842705714028852e-08;
+  C_U = 0.025;
+  C_B = 6.503340242271287e-10;
+  I_killed_K = 0.0;
+
+  // parameters
+  C_BF_star = 1.5828299758878294e-05;
+  IC_50_N = 0.047054;
+  KR = 0.00011000000000000002;
+  K_prod_star = 0.10139702919335979;
+  MM_C = 19600.0;
+  MM_F = 19000.0;
+  MM_G = 14000.0;
+  MM_Gamma = 16500.0;
+  MM_L = 21000.0;
+  MM_alpha = 17300.0;
+  MPhi_max = 2.7283511269276393e-05;
+  MR = 0.0022665999999999997;
+  M_prod_star = 0.13365013068272152;
+  NR = 0.03156;
+  N_prod_star = 0.21288316246817376;
+  R_C_N = 600.0;
+  R_F_I = 1300.0;
+  R_F_T = 1000.0;
+  R_G_M = 1058.0;
+  R_Gamma_I = 1800.0;
+  R_Gamma_MPhi = 760.0;
+  R_Gamma_T = 500.0;
+  R_L_M = 509.0;
+  R_L_N = 720.0;
+  R_L_T = 300.0;
+  R_alpha_I = 714.0;
+  R_alpha_K = 230.0;
+  R_alpha_M = 230.0;
+  R_alpha_MPhi = 1500.0;
+  R_alpha_T = 300.0;
+  Smax = 0.16;
+  a_I_MPhi = 1650.0;
+  avo = 6.02214e+23;
+  beta = 0.29;
+  d_D = 8.0;
+  d_I = 0.1;
+  d_K = 0.156;
+  d_M = 0.7562;
+  d_MPhi_I = 0.3;
+  d_MPhi_R = 0.0;
+  d_N = 1.2773;
+  d_T = 0.4;
+  d_V = 0.0;
+  del_D_MPhi = 8.0256;
+  del_I_K = 1.037;
+  del_I_MPhi = 121.195;
+  del_I_T = 47.6;
+  del_MPhi = 0.15425;
+  del_MPhi_D = 6.0607;
+  del_N = 1.6786;
+  del_T_K = 0.1593;
+  del_V_MPhi = 1152.0;
+  del_V_N = 1047.2727272727273;
+  eps_C_N = 0.00018924000000000002;
+  eps_F_I = 0.0002;
+  eps_F_T = 0.004;
+  eps_G_M = 57.197;
+  eps_G_MPhi = 0.026645;
+  eps_Gamma_I = 0.0003147;
+  eps_Gamma_alpha = 1.9940000000000002e-05;
+  eps_I_K = 0.002345;
+  eps_I_M = 0.11;
+  eps_K_A = 0.06192;
+  eps_K_L = 2.1020000000000002e-05;
+  eps_L_MPhi = 0.001;
+  eps_L_N = 57.197;
+  eps_L_T = 1.5000000000000002e-05;
+  eps_T_K = 0.003646;
+  eps_V_MPhi = 0.90522;
+  eps_alpha_MPhi = 0.001093;
+  eta_C_M = 3.042932247704266;
+  eta_F_I = 0.011164;
+  eta_F_M = 0.54;
+  eta_F_MPhi = 6.417960481966186e-06;
+  eta_G_M = 0.14931;
+  eta_G_MPhi = 0.00018214784835124086;
+  eta_Gamma_K = 0.00029900000000000006;
+  eta_Gamma_T = 8.37e-05;
+  eta_L_I = 0.7;
+  eta_L_M = 0.004498;
+  eta_L_MPhi = 0.00018214784835124086;
+  eta_alpha_K = 0.000429;
+  eta_alpha_M = 0.3851;
+  eta_alpha_MPhi = 0.00022200000000000003;
+  eta_alpha_T = 9.706000000000001e-05;
+  h_M = 1.6711;
+  h_MPhi_alpha = 0.4;
+  h_M_MPhi = 2.0347;
+  h_N = 3.0198;
+  k_B_C = 2.243;
+  k_B_F = 0.0107;
+  k_B_G = 0.0021;
+  k_B_Gamma = 0.0382;
+  k_B_L = 0.0018;
+  k_B_alpha = 0.096;
+  k_U_C = 184.87;
+  k_U_F = 6.072;
+  k_U_G = 522.72;
+  k_U_Gamma = 432.0;
+  k_U_L = 22.29;
+  k_U_alpha = 449.46;
+  k_int_C = 462.42;
+  k_int_F = 16.968;
+  k_int_G = 73.44;
+  k_int_Gamma = 17.0;
+  k_int_L = 61.8;
+  k_int_alpha = 57.6;
+  k_lin_C = 0.16139;
+  k_lin_F = 16.635;
+  k_lin_G = 11.7427;
+  k_lin_Gamma = 28.5;
+  k_lin_L = 16.636;
+  k_lin_alpha = 33.27;
+  lam_MPhi = 5943.2;
+  lam_S = 0.7397;
+  p_C_M = 30.7;
+  p_F_I = 2.8235;
+  p_F_M = 3.56;
+  p_F_MPhi = 1.3;
+  p_G_M = 3070.0;
+  p_G_MPhi_I = 2626.3996389626045;
+  p_Gamma_K = 325.0;
+  p_Gamma_T = 300.0;
+  p_K_A = 0.2148;
+  p_L_I = 11.887;
+  p_L_M = 36.28;
+  p_L_MPhi = 1872.0;
+  p_MPhi_I_G = 1.68;
+  p_MPhi_I_L = 0.78;
+  p_M_I = 0.22000000000000003;
+  p_N_L = 0.21288316246817376;
+  p_T_F = 4.0;
+  p_T_I = 0.016;
+  p_alpha_K = 1000.0;
+  p_alpha_M = 110.0;
+  p_alpha_MPhi = 3824.0;
+  p_alpha_T = 450.0;
+  phat = 591.0;
+  psi_M_max = 11.5451;
+  psi_N_max = 4.1335;
+  rho = 0.5;
+  stoch = 1.0;
+  stoch_A_C = 2.0;
+  stoch_C = 1.4608;
+  tau_I = 0.1667;
+  tau_T = 4.5;
+end
