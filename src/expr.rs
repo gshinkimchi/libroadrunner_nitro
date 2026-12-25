@@ -197,7 +197,7 @@ impl Dag {
         self.raw(op)
     }
 
-    /// d node / d wrt, where wrt is Var(k) or Time. Memoized. The nodes below n are differentiated first, in index
+    /// d node / d wrt, where wrt is Var(k), Par(k) or Time. Memoized. The nodes below n are differentiated first, in index
     /// order (a node's operands are older than it), so `diff1` finds its operands' derivatives memoized and never
     /// recurses: a long chain such as a 10k-term sum would otherwise overflow the stack.
     pub fn diff(&mut self, n: N, wrt: Op) -> N {
@@ -228,8 +228,8 @@ impl Dag {
         let op = self.nodes[n as usize];
         let zero = self.cst(0.0);
         let d = match op {
-            Const(_) | Par(_) => zero,
-            Var(_) | Time => self.cst(if op == wrt { 1.0 } else { 0.0 }),
+            Const(_) => zero,
+            Var(_) | Par(_) | Time => self.cst(if op == wrt { 1.0 } else { 0.0 }),
             Neg(a) => { let da = self.diff(a, wrt); self.mk(Neg(da)) }
             Add(a, c) => { let (x, y) = (self.diff(a, wrt), self.diff(c, wrt)); self.mk(Add(x, y)) }
             Sub(a, c) => { let (x, y) = (self.diff(a, wrt), self.diff(c, wrt)); self.mk(Sub(x, y)) }

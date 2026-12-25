@@ -50,7 +50,7 @@ pub struct Rules {
 /// State history of the current run for delay(): (t, state, d state/dt) at accepted steps, and
 /// scratch registers of the delay tape.
 #[derive(Default)]
-pub struct Hist { t: Vec<f64>, y: Vec<f64>, f: Vec<f64>, rd: Mutex<Vec<f64>>, yt: Mutex<Vec<f64>> }
+pub struct Hist { t: Vec<f64>, y: Vec<f64>, f: Vec<f64>, rd: Mutex<Vec<f64>>, yt: Mutex<Vec<f64>>, rs: Mutex<Vec<f64>> }
 
 impl Hist {
     pub fn clear(&mut self) { self.t.clear(); self.y.clear(); self.f.clear(); }
@@ -88,6 +88,19 @@ impl Hist {
         let u = (tp - ta) / h;
         let (h00, h10, h01, h11) = ((1.0 + 2.0 * u) * (1.0 - u).powi(2), u * (1.0 - u).powi(2), u * u * (3.0 - 2.0 * u), u * u * (u - 1.0));
         for k in 0..nx { out[k] = h00 * ya[k] + h10 * h * fa[k] + h01 * yb[k] + h11 * h * fb[k]; }
+    }
+
+    /// Time derivative of `state_at`'s interpolant at tp (from the right at a recorded point); 0 before the
+    /// first recorded point, where the state is constant, and from the last one on.
+    fn slope_at(&self, tp: f64, out: &mut [f64]) {
+        let (n, nx) = (self.t.len(), out.len());
+        if n == 0 || tp < self.t[0] || tp >= self.t[n - 1] { out.fill(0.0); return; }
+        let i = self.t.partition_point(|&x| x <= tp) - 1;
+        let h = self.t[i + 1] - self.t[i];
+        let u = (tp - self.t[i]) / h;
+        let (d0, d10, d11) = (6.0 * u * (u - 1.0) / h, (1.0 - u) * (1.0 - 3.0 * u), u * (3.0 * u - 2.0));
+        let (a, b) = (i * nx, (i + 1) * nx);
+        for k in 0..nx { out[k] = d0 * (self.y[a + k] - self.y[b + k]) + d10 * self.f[a + k] + d11 * self.f[b + k]; }
     }
 }
 
@@ -129,11 +142,13 @@ pub struct Model {
     pub nx: usize,
     pub nv: usize,
     rates: Tape,          // outs: v
-    full: Tape,           // outs: v, jacobian entries, dv/dt entries
+    full: Tape,           // outs: v, jacobian entries, dv/dt entries, dv/d(delayed value) entries
     aux: Tape,            // outs: assignment rules, rates, event expressions
     dtape: Tape,          // outs: per delay, tau then expr
     alg: Vec<bool>,       // per state: algebraic (mass 0)
     dly: Vec<(u32, u32, u32, u32)>, // per delay: (parameter index, tau, expr, expr-before-start registers) in dtape
+    dslope: Tape,         // outs: partial derivatives of the dtape formulas, as dparts lists them
+    dparts: Vec<[Vec<(Wrt, u32)>; 3]>, // per delay: the nonzero partials (register in dslope) of tau, expr, expr-before-start
     events: Vec<Event>,
     comps: Vec<u32>, // aux registers of the comparisons, floors and ceilings inside triggers and rate laws: a step is cut where any changes
     tbreak: Vec<u32>, // aux registers of time breakpoints in rate laws (`piecewise(x, time > t1, 0)`): steps stop there
@@ -142,6 +157,7 @@ pub struct Model {
     col: Vec<Vec<(u32, f64)>>, // per reaction: (species, N_ij), for SSA
     jac: Vec<(u32, u32)>, // (rate j, state k) for each jacobian entry
     dt: Vec<u32>,         // reactions with explicit time dependence
+    ddly: Vec<(u32, u32)>, // (rate j, delay q) for each dv/d(delayed value) entry
     nz: Vec<(u32, u32, f64)>, // (state i, rate j, N_ij / V_i)
     jfull: Vec<(u32, u32, f64)>, // J = diag(1/V) N E as (dst, jac entry, coef)
     sp: SparseLu,
@@ -155,6 +171,10 @@ pub struct Model {
     jcells: Vec<u32>,     // the cells jred fills, each once, in order
     mca_c: Option<Cons>, // species-only conservation for MCA when there are rate rules
 }
+
+/// What a delay formula is differentiated by: a state, time, or the value of an earlier delay.
+#[derive(Clone, Copy)]
+enum Wrt { State(u32), Time, Delay(u32) }
 
 struct Cons { indep: Vec<usize>, dep: Vec<usize>, l0: Vec<f64>, lc: Vec<Vec<(u32, f64)>>,
               nzr: Vec<(u32, u32, f64)>, jred: Vec<(u32, u32, f64)> }
@@ -199,7 +219,7 @@ pub struct Work {
     x: Vec<f64>, xt: Vec<f64>, dx: Vec<f64>, f: Vec<f64>,
     sbak: Vec<f64>, // steady_state: the integrated state, restored when Newton fails from it
     // used only by integrate.rs (Rodas4 stages and dense output; LU of the Newton matrix, also BDF's)
-    fx: Vec<f64>, k: [Vec<f64>; 6], jf: Vec<f64>, pivf: Vec<usize>,
+    fx: Vec<f64>, dslopes: Vec<f64>, k: [Vec<f64>; 6], jf: Vec<f64>, pivf: Vec<usize>,
     lo: Vec<(u32, u32, f64)>, up: Vec<(u32, u32, f64)>,
     d1: Vec<f64>, d2: Vec<f64>, // dense output coefficients
     // used only by mca.rs
@@ -403,7 +423,31 @@ impl Model {
         let o3 = |q: usize, i: usize| dtape.outs[3 * q + i];
         let dly: Vec<(u32, u32, u32, u32)> = dly.iter().enumerate().map(|(q, &k)| (k, o3(q, 0), o3(q, 1), o3(q, 2))).collect();
         let rates_tape = Tape::new_dyn(&dag, &roots, nx, np, &dynp);
-        let all: Vec<_> = roots.iter().chain(&jroots).chain(&troots).copied().collect();
+        // a delayed value changes with time, so the rates that use it do too (Rodas4 needs their time derivative)
+        let (mut ddly, mut qroots) = (vec![], vec![]);
+        for (j, &r) in roots.iter().enumerate() {
+            for (q, &k) in dynp.iter().enumerate() {
+                let d = dag.diff(r, Op::Par(k));
+                if dag.val(d) != Some(0.0) { ddly.push((j as u32, q as u32)); qroots.push(d); }
+            }
+        }
+        let (mut dparts, mut sroots) = (vec![], vec![]);
+        for q in 0..dynp.len() {
+            dparts.push([0, 1, 2].map(|i| {
+                let r = droots[3 * q + i];
+                let states = dag.deps(r, &mut false).into_iter().map(|k| (Wrt::State(k), Op::Var(k)));
+                let earlier = dynp[..q].iter().enumerate().map(|(e, &k)| (Wrt::Delay(e as u32), Op::Par(k)));
+                let mut parts = vec![];
+                for (w, op) in states.chain(earlier).chain([(Wrt::Time, Op::Time)]) {
+                    let d = dag.diff(r, op);
+                    if dag.val(d) != Some(0.0) { parts.push((w, sroots.len() as u32)); sroots.push(d); }
+                }
+                parts
+            }));
+        }
+        let dslope = Tape::new_dyn(&dag, &sroots, nx, np, &dynp);
+        for (_, o) in dparts.iter_mut().flatten().flatten() { *o = dslope.outs[*o as usize]; }
+        let all: Vec<_> = roots.iter().chain(&jroots).chain(&troots).chain(&qroots).copied().collect();
         let full = Tape::new_dyn(&dag, &all, nx, np, &dynp);
 
         // aux tape: [assignment rules | reaction rates | per event: trigger, delay?, priority?, values]
@@ -539,7 +583,7 @@ impl Model {
         jcells.dedup();
         Ok(Model { event_src: x.events, species, reactions, pnames, state_ids, outputs, keymap, outmap, init, vol, pvals, stoich, ns, nr, nx, nv,
                    sp: SparseLu::new(nx, jfull.iter().map(|e| e.0 as usize)),
-                   rates: rates_tape, full, aux, dtape, dly, alg, events: evs, comps, tbreak, draws, eq_trig, col, jac, dt, nz, jfull, indep, dep, l0, lc, nzr, jred, jcells, mca_c })
+                   rates: rates_tape, full, aux, dtape, dly, dslope, dparts, alg, events: evs, comps, tbreak, draws, eq_trig, col, jac, dt, ddly, nz, jfull, indep, dep, l0, lc, nzr, jred, jcells, mca_c })
     }
 
     pub fn ni(&self) -> usize { self.indep.len() }
@@ -568,16 +612,17 @@ impl Model {
     pub fn work(&self) -> Work {
         let (nx, nv, nr, ni) = (self.nx, self.nv, self.nr, self.ni());
         let z = |n| vec![0.0; n];
+        let nev = self.jac.len() + self.dt.len() + self.ddly.len();
         Work {
             rr: self.rates.regs(), rf: self.full.regs(),
-            v: z(nv), ev: z(self.jac.len() + self.dt.len()), s: z(nx), tc: z(self.dep.len()),
+            v: z(nv), ev: z(nev), s: z(nx), tc: z(self.dep.len()),
             x: z(ni), xt: z(ni), dx: z(ni), f: z(ni), jr: z(ni * ni), piv: vec![0; ni.max(nx)],
-            yn: z(nx), dy: z(nx), fx: z(nx), f0: z(nx), k: std::array::from_fn(|_| z(nx)), jf: z(nx * nx), pivf: vec![0; nx],
+            yn: z(nx), dy: z(nx), fx: z(nx), dslopes: vec![], f0: z(nx), k: std::array::from_fn(|_| z(nx)), jf: z(nx * nx), pivf: vec![0; nx],
             lo: vec![], up: vec![], xm: z(ni * nr),
             ra: self.aux.regs(), y0: z(nx), d1: z(nx), d2: z(nx), prev: vec![false; self.events.len()], prevc: vec![0.0; self.comps.len()],
             pend: vec![], tmp: vec![], sbak: z(nx), amt: z(nx), atol_scale: vec![1.0; nx], stats: [0; 4], ctl: Ctl::default(), rows: (vec![], vec![]), sens: None, traj: None, loc_lo: 0.0,
-            bdf: Bdf { d: z((BDF_MAX + 3) * nx), jev: z(self.jac.len() + self.dt.len()), sc: std::array::from_fn(|_| z(nx)), ..Default::default() },
-            hist: Hist { rd: Mutex::new(self.dtape.regs()), yt: Mutex::new(z(nx)), ..Default::default() },
+            bdf: Bdf { d: z((BDF_MAX + 3) * nx), jev: z(nev), sc: std::array::from_fn(|_| z(nx)), ..Default::default() },
+            hist: Hist { rd: Mutex::new(self.dtape.regs()), yt: Mutex::new(z(nx)), rs: Mutex::new(self.dslope.regs()), ..Default::default() },
             rng: Rng::new(0x5eed_e7e7),
         }
     }
@@ -623,7 +668,7 @@ impl Model {
         for (o, &r) in v.iter_mut().zip(&self.rates.outs) { *o = regs[r as usize]; }
     }
 
-    /// Rates, jacobian entries and dv/dt at (s, t).
+    /// Rates, jacobian entries, dv/dt and dv/d(delayed value) at (s, t).
     #[inline]
     fn full_at(&self, hs: &Hist, regs: &mut [f64], v: &mut [f64], ev: &mut [f64], s: &[f64], t: f64) {
         let (nx, np, nv) = (self.nx, self.pnames.len(), self.nv);
@@ -645,10 +690,10 @@ impl Model {
     /// The public `jacobian` stays exact.
     fn full_at_solver(&self, hs: &Hist, regs: &mut [f64], v: &mut [f64], ev: &mut [f64], s: &[f64], t: f64) {
         self.full_at(hs, regs, v, ev, s, t);
-        let nj = self.jac.len();
+        let (nj, nt) = (self.jac.len(), self.jac.len() + self.dt.len());
         for (q, x) in ev.iter_mut().enumerate() {
             if !x.is_finite() {
-                let j = if q < nj { self.jac[q].0 } else { self.dt[q - nj] } as usize;
+                let j = if q < nj { self.jac[q].0 } else if q < nt { self.dt[q - nj] } else { self.ddly[q - nt].0 } as usize;
                 if v[j].is_finite() { *x = 0.0; }
             }
         }
@@ -684,6 +729,49 @@ impl Model {
             let x = rd[if before { pr } else { er } as usize];
             regs[nx + k as usize] = x;
             rd[nx + k as usize] = x;
+        }
+    }
+
+    /// Time derivative of every delayed value at (s, t) with the state s held, into out: the chain rule through
+    /// expr(state(t - tau), t - tau), with d state/dt from the history's interpolant.
+    /// regs: a register file whose parameters `fill_delays` has filled at (s, t).
+    fn delay_slopes(&self, hs: &Hist, regs: &[f64], s: &[f64], t: f64, out: &mut Vec<f64>) {
+        let (nx, np) = (self.nx, self.pnames.len());
+        let (mut rd, mut yt, mut rs) = (hs.rd.lock().unwrap(), hs.yt.lock().unwrap(), hs.rs.lock().unwrap());
+        rd[nx..nx + np].copy_from_slice(&regs[nx..nx + np]);
+        rs[nx..nx + np].copy_from_slice(&regs[nx..nx + np]);
+        self.dslope.prep(&mut rs);
+        self.dtape.prep(&mut rd);
+        let mut slope = vec![0.0; nx];
+        out.clear();
+        for (&(_, tr, _, _), [tau, expr, pre]) in self.dly.iter().zip(&self.dparts) {
+            // d/dt of a formula: its partials (in rs) times the rates of change of what it reads
+            let total = |rs: &[f64], parts: &[(Wrt, u32)], dy: &[f64], clock: f64, done: &[f64]| -> f64 {
+                parts.iter().map(|&(w, r)| {
+                    let x = match w { Wrt::State(k) => dy[k as usize], Wrt::Time => clock, Wrt::Delay(q) => done[q as usize] };
+                    if x == 0.0 { 0.0 } else { x * rs[r as usize] }
+                }).sum()
+            };
+            rd[..nx].copy_from_slice(s);
+            rd[nx + np] = t;
+            self.dtape.run(&mut rd);
+            let tp = t - rd[tr as usize];
+            slope.fill(0.0); // the current state is held
+            let clock = if tau.is_empty() { 1.0 } else {
+                rs[..nx].copy_from_slice(s);
+                rs[nx + np] = t;
+                self.dslope.run(&mut rs);
+                1.0 - total(&rs, tau, &slope, 1.0, out)
+            };
+            hs.state_at(tp, s, t, &mut yt);
+            hs.slope_at(tp, &mut slope);
+            for x in &mut slope { *x *= clock; }
+            rs[..nx].copy_from_slice(&yt);
+            rs[nx + np] = tp.min(t);
+            self.dslope.run(&mut rs);
+            let before = tp < hs.t.first().copied().unwrap_or(0.0);
+            let x = total(&rs, if before { pre } else { expr }, &slope, clock, out);
+            out.push(if x.is_finite() { x } else { 0.0 });
         }
     }
 
