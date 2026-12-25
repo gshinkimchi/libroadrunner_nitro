@@ -12,7 +12,7 @@
 //! `Problem::evaluate` gives the negative log-likelihood and its gradient, and for least-squares problems (normal
 //! noise, noise fixed) the residuals and their Jacobian, all with respect to the free parameters on their scales.
 use crate::expr::{parse, parse_sym, Dag, Op, Sym, Tape, N};
-use crate::model::{Key, Model, SensSetup, SensState, Work};
+use crate::model::{Key, Model, SensSetup, SensState, Traj, Work};
 use crate::sens::{remap, sens_setup};
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -331,6 +331,19 @@ pub struct ProblemDef {
 #[derive(Clone, Copy, Debug)]
 enum Slot { Const(f64), Par(usize, f64), Expr(usize, f64) }
 
+/// How `Problem::evaluate` computes the gradient of the objective.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gradient {
+    /// forward sensitivities: one direction per free parameter that reaches the model
+    Forward,
+    /// adjoint sensitivities where a condition allows them (events and switches at fixed times only; no delays,
+    /// algebraic rules, pre-equilibration or steady-state measurements), forward sensitivities elsewhere
+    Adjoint,
+}
+
+/// condition_with's error when an adjoint run failed (the condition is then redone with forward sensitivities)
+const ADJ_FAILED: &str = "adjoint run failed";
+
 /// A row of the condition table, compiled.
 struct TCond {
     id: String,
@@ -406,18 +419,25 @@ struct CondScratch {
     /// st, the sensitivities) at the times of the integration fallback (empty until it runs)
     ss0: Vec<f64>,
     xss: Vec<f64>,
+    /// adjoint gradients: the forward run's steps (kept between evaluations), the seeds dg/dx at the output times
+    /// (nt x nx), lambda at the first time, the quadrature per direction parameter, the condition's gradient (nf)
+    /// and whether this evaluation's gradient came from it; sdx: (measurement, is sigma, state, d obs / d state)
+    traj: Option<Box<Traj>>,
+    seeds: Vec<f64>, lam0: Vec<f64>, quad: Vec<f64>, adj_g: Vec<f64>, adj_used: bool,
+    sdx: Vec<(usize, bool, usize, f64)>,
 }
 
 /// A problem definition and its compiled Problem, compiled on first use and again after a change, with the
 /// integrator tolerances it is compiled with (the problem handle of the Python and C faces).
-pub struct LazyProblem { pub def: ProblemDef, p: Option<Problem>, tol: (f64, f64) }
+pub struct LazyProblem { pub def: ProblemDef, p: Option<Problem>, tol: (f64, f64), gradient: Gradient }
 
 impl LazyProblem {
-    pub fn new(def: ProblemDef) -> LazyProblem { LazyProblem { def, p: None, tol: (1e-8, 1e-12) } }
+    pub fn new(def: ProblemDef) -> LazyProblem { LazyProblem { def, p: None, tol: (1e-8, 1e-12), gradient: Gradient::Forward } }
     pub fn get(&mut self) -> Result<&Problem, String> {
         if self.p.is_none() {
             let mut p = Problem::new(self.def.clone())?;
             (p.rtol, p.atol) = self.tol;
+            p.gradient = self.gradient;
             self.p = Some(p);
         }
         Ok(self.p.as_ref().unwrap())
@@ -430,6 +450,17 @@ impl LazyProblem {
         if !(rtol > 0.0 && atol > 0.0) { return Err("tolerances must be > 0".into()); }
         self.tol = (rtol, atol);
         if let Some(p) = self.p.as_mut() { (p.rtol, p.atol) = self.tol; }
+        Ok(())
+    }
+    pub fn gradient(&self) -> Gradient { self.gradient }
+    /// 'forward' or 'adjoint'
+    pub fn set_gradient(&mut self, name: &str) -> Result<(), String> {
+        self.gradient = match name {
+            "forward" => Gradient::Forward,
+            "adjoint" => Gradient::Adjoint,
+            _ => return Err(format!("gradient: 'forward' or 'adjoint', not '{name}'")),
+        };
+        if let Some(p) = self.p.as_mut() { p.gradient = self.gradient; }
         Ok(())
     }
 }
@@ -454,6 +485,8 @@ pub struct Problem {
     /// integrator tolerances of every simulation
     pub rtol: f64,
     pub atol: f64,
+    /// how gradients of the objective are computed (residual Jacobians always use forward sensitivities)
+    pub gradient: Gradient,
     /// parameter-table row of each extra parameter (rows that are not model symbols)
     extras: Vec<usize>,
     pre: Tape,
@@ -475,6 +508,10 @@ pub struct Problem {
     sens: Vec<OnceLock<Arc<SensSetup>>>,
     /// per parameter-table row: its index among the free parameters
     fpos: Vec<Option<usize>>,
+    /// the free parameters that can reach the model (some condition's parameter or initial value depends on
+    /// them), in order: one forward-sensitivity direction each. The others (observable scales and offsets, noise
+    /// parameters) leave the states unchanged, so their state sensitivities are zero and are not integrated
+    dyn_free: Vec<usize>,
     /// per measurement: (condition, place among the condition's measurements)
     loc: Vec<(usize, usize)>,
     state_outs: Vec<u32>,
@@ -993,12 +1030,25 @@ impl Problem {
         for (ci, c) in conds.iter().enumerate() {
             for (k, &(_, _, q)) in c.meas.iter().enumerate() { loc[q] = (ci, k); }
         }
-        Ok(Problem {
+        let mut p = Problem {
             params: def.params, free, observables: def.observables, measurements: def.measurements, least_squares, priors,
-            rtol: 1e-8, atol: 1e-12, extras, pre, pre_d, cexprs: cexprs.into_inner(), obs, obs_d, ph_base, obs_time: ph_base + nph, ph, tconds, conds, base_keys, dir_ks,
+            rtol: 1e-8, atol: 1e-12, gradient: Gradient::Forward, extras, pre, pre_d, cexprs: cexprs.into_inner(), obs, obs_d, ph_base, obs_time: ph_base + nph, ph, tconds, conds, base_keys, dir_ks,
             sens: (0..=compartment_models.len()).map(|_| OnceLock::new()).collect(), compartment_models,
-            fpos, loc, state_outs: (0..nx as u32).collect(), asg, sim_outs, pool: Mutex::new(vec![]), model,
-        })
+            fpos, dyn_free: vec![], loc, state_outs: (0..nx as u32).collect(), asg, sim_outs, pool: Mutex::new(vec![]), model,
+        };
+        let mut reach = vec![false; p.free.len()];
+        for c in &p.tconds {
+            for s in &c.leaf {
+                let mut mark = |j: usize| if let Some(f) = p.fpos[j] { reach[f] = true; };
+                match *s {
+                    Slot::Par(j, _) => mark(j),
+                    Slot::Expr(k, _) => for &j in &p.cexprs[k].leaves { mark(j) },
+                    Slot::Const(_) => {}
+                }
+            }
+        }
+        p.dyn_free = (0..p.free.len()).filter(|&f| reach[f]).collect();
+        Ok(p)
     }
 
     pub fn n_free(&self) -> usize { self.free.len() }
@@ -1059,6 +1109,7 @@ impl Problem {
                 st: None,
                 pred: vec![0.0; c.meas.len() * (2 + 2 * nf)], err: None,
                 ss0: if c.pre.is_some() || c.nfin < nt { vec![0.0; nx * (1 + nf)] } else { vec![] }, xss: vec![],
+                traj: None, seeds: vec![], lam0: vec![], quad: vec![], adj_g: vec![], adj_used: false, sdx: vec![],
             }
         }).collect();
         Scratch { pv: vec![0.0; self.params.len()], dpv: vec![0.0; self.params.len()], conds }
@@ -1118,20 +1169,65 @@ impl Problem {
         }
     }
 
-    /// One simulation: fills cs.pred for its measurements, with the derivatives if `grad`.
-    fn condition(&self, c: &Cond, cs: &mut CondScratch, pv: &[f64], dpv: &[f64], grad: bool) -> Result<(), String> {
+    /// Whether condition `c` can take an adjoint gradient: no pre-equilibration, no steady-state measurements, a
+    /// model the adjoint supports, and BDF (the interpolant the backward pass reads).
+    fn adjoint_condition(&self, c: &Cond) -> bool { self.adjoint_refusal(c).is_none() }
+
+    /// Why condition `c` takes forward sensitivities under gradient_method 'adjoint', if it does.
+    fn adjoint_refusal(&self, c: &Cond) -> Option<String> {
+        if self.rtol >= crate::model::BDF_BELOW_RTOL { return Some("rtol at or above 2e-5 (Rodas4, not BDF)".into()); }
+        if c.pre.is_some() { return Some("pre-equilibration".into()); }
+        if c.nfin < c.times.len() { return Some("steady-state measurements".into()); }
+        if let Some(why) = self.model_of(c.model).adjoint_unsupported() { return Some(why.into()); }
+        // Event triggers and switches in rate laws: checked in the run (adjoint_backward's `moving`), where only a
+        // crossing whose time moves with the parameters and that fires an event or makes the rates jump is refused
+        let setup = self.sens_setup(c.model);
+        // events that set parameters: only inputs (a value no state or estimated parameter moves, into a parameter
+        // no estimated parameter moves)
+        for (e, a, _) in self.model_of(c.model).event_param_assignments() {
+            if setup.ev_at.iter().any(|&(ee, aa, _)| ee as usize == e && aa as usize == a) {
+                return Some("events that assign parameters values depending on the states or estimated parameters".into());
+            }
+        }
+        None
+    }
+
+    /// Per simulated condition (in order): None if its gradient can be adjoint, else why it uses forward
+    /// sensitivities.
+    pub fn adjoint_coverage(&self) -> Vec<(String, Option<String>)> {
+        self.conds.iter().map(|c| (c.id.clone(), self.adjoint_refusal(c))).collect()
+    }
+
+    /// `condition_with`, falling back to forward sensitivities if an adjoint run fails.
+    fn condition(&self, c: &Cond, cs: &mut CondScratch, pv: &[f64], dpv: &[f64], grad: bool, adj: Option<Option<&Data>>) -> Result<(), String> {
+        cs.adj_used = false;
+        match self.condition_with(c, cs, pv, dpv, grad, adj) {
+            Err(e) if adj.is_some() && e == ADJ_FAILED => self.condition_with(c, cs, pv, dpv, grad, None),
+            r => r,
+        }
+    }
+
+    /// One simulation: fills cs.pred for its measurements, with the derivatives if `grad`. `adj`: Some (with the
+    /// data the objective uses) for an adjoint gradient, which goes into cs.adj_g; cs.pred's derivatives then hold
+    /// only the direct terms (observables' and noise's own dependence on the parameters).
+    fn condition_with(&self, c: &Cond, cs: &mut CondScratch, pv: &[f64], dpv: &[f64], grad: bool, adj: Option<Option<&Data>>) -> Result<(), String> {
+        let fwd = grad && adj.is_none();
         let m = self.model_of(c.model);
         let (nx, np, nf) = (m.nx, m.pnames.len(), self.free.len());
         let nk = self.dir_ks.len();
-        let CondScratch { w, regs, vals, dpre, pvals, pdpre, x, oregs, dleaf, dextra, st, pred, ss0, xss, .. } = cs;
+        // sensitivity directions: one per free parameter that reaches the model (dyn[d] is direction d's free index)
+        let (dyn_, nd) = (&self.dyn_free, self.dyn_free.len());
+        let CondScratch { w, regs, vals, dpre, pvals, pdpre, x, oregs, dleaf, dextra, st, pred, ss0, xss, traj, seeds, lam0, quad, adj_g, adj_used, sdx, .. } = cs;
+        if adj.is_none() { if let Some(t) = w.traj.take() { *traj = Some(t); } } // no recording outside the adjoint
+        sdx.clear();
         let tc = &self.tconds[c.sim];
         self.pre_values(tc, regs, vals, dpre, dleaf, pv, dpv, grad);
-        if grad { st.get_or_insert_with(|| Box::new(m.sens_state(self.sens_setup(c.model), nf))); }
+        if fwd { st.get_or_insert_with(|| Box::new(m.sens_state(self.sens_setup(c.model), nd))); }
         // sensitivities start from the derivatives of a condition's values
         let seed = |sv: &mut SensState, d: &[f64]| {
-            for f in 0..nf {
-                for i in 0..nx { sv.s[f * nx + i] = d[(np + i) * nf + f]; }
-                for (q, &k) in self.dir_ks.iter().enumerate() { sv.c[f * nk + q] = d[k * nf + f]; }
+            for (di, &f) in dyn_.iter().enumerate() {
+                for i in 0..nx { sv.s[di * nx + i] = d[(np + i) * nf + f]; }
+                for (q, &k) in self.dir_ks.iter().enumerate() { sv.c[di * nk + q] = d[k * nf + f]; }
             }
         };
         // the steady state from w.s (parameters loaded), with its sensitivities from those in st if `grad`: Newton
@@ -1148,7 +1244,7 @@ impl Problem {
                       integrated: &mut bool, t0: f64| -> bool {
             *integrated = false;
             s0[..nx].copy_from_slice(&w.s);
-            if grad { if let Some(sv) = st.as_deref() { s0[nx..].copy_from_slice(&sv.s); } }
+            if grad { if let Some(sv) = st.as_deref() { s0[nx..nx + sv.s.len()].copy_from_slice(&sv.s); } }
             // with events, no Newton: it jumps to a steady state of the equations as they are, skipping any event
             // the trajectory would fire on the way (and the engine's own integration towards it runs no events).
             // The integration below follows the trajectory, events included
@@ -1167,7 +1263,8 @@ impl Problem {
             xss.resize(nt * nx, 0.0);
             let ok = if grad {
                 let sv = st.as_deref_mut().unwrap();
-                sv.s.copy_from_slice(&s0[nx..]);
+                let ns = sv.s.len();
+                sv.s.copy_from_slice(&s0[nx..nx + ns]);
                 w.sens = st.take();
                 let ok = if cont { m.simulate_sens_cont(w, &tss, self.rtol, self.atol, &self.state_outs, xss) }
                          else { m.simulate_sens(w, &tss, self.rtol, self.atol, &self.state_outs, xss) };
@@ -1180,7 +1277,7 @@ impl Problem {
             };
             if !ok { return false; }
             *integrated = true;
-            let n = nf * nx;
+            let n = nd * nx;
             let (rtol, atol) = (self.rtol, self.atol);
             let same = |a: &[f64], b: &[f64], asc: &[f64]| {
                 a.iter().zip(b).enumerate().all(|(i, (&p, &q))| (q - p).abs() <= atol * asc[i % nx] + rtol * q.abs())
@@ -1227,14 +1324,14 @@ impl Problem {
             for i in 0..nx {
                 if tc.fixed_init[i] { continue; }
                 vals[np + i] = w.s[i];
-                if let Some(sv) = st.as_deref() { if grad { for f in 0..nf { dpre[(np + i) * nf + f] = sv.s[f * nx + i]; } } }
+                if let Some(sv) = st.as_deref() { if grad { for (di, &f) in dyn_.iter().enumerate() { dpre[(np + i) * nf + f] = sv.s[di * nx + i]; } } }
             }
             // a parameter an event changed during pre-equilibration keeps that value, and its derivative (c), in
             // the main simulation, unless the simulation condition sets it (as the states; AMICI likewise)
             for &(k, q) in &self.asg {
                 if tc.set_par[k] { continue; }
                 vals[k] = m.param_value(w, k);
-                if let Some(sv) = st.as_deref() { if grad { for f in 0..nf { dpre[k * nf + f] = sv.c[f * nk + q]; } } }
+                if let Some(sv) = st.as_deref() { if grad { for (di, &f) in dyn_.iter().enumerate() { dpre[k * nf + f] = sv.c[di * nk + q]; } } }
             }
         }
         // the model, with the sensitivities of every free parameter integrated alongside it if `grad`
@@ -1244,7 +1341,13 @@ impl Problem {
         let fin = &c.times[..c.nfin];
         // rows of x: the states, then the event-assigned parameters (their values at each output time)
         let (na, nw) = (self.asg.len(), nx + self.asg.len());
-        let ok = if grad {
+        // adjoint: the run records its steps for the backward pass
+        if adj.is_some() {
+            let mut tr = traj.take().unwrap_or_default();
+            tr.clear();
+            w.traj = Some(tr);
+        }
+        let ok = if fwd {
             let sv = st.as_deref_mut().unwrap();
             seed(sv, dpre);
             w.sens = st.take();
@@ -1263,7 +1366,7 @@ impl Problem {
             let last = c.nfin - 1;
             w.s.copy_from_slice(&x[last * nw..last * nw + nx]);
             if let Some(sv) = st.as_deref_mut() {
-                if grad { let n = nf * nx; sv.s.copy_from_slice(&sv.out[last * n..c.nfin * n]); }
+                if grad { let n = nd * nx; sv.s.copy_from_slice(&sv.out[last * n..c.nfin * n]); }
             }
             // continuing the run's event state (an event that fired before does not fire again at a restart); only
             // with events, so a model with delays still starts the fallback's delay history afresh
@@ -1279,7 +1382,7 @@ impl Problem {
             }
             if let Some(sv) = st.as_deref_mut() {
                 if grad {
-                    let n = nf * nx;
+                    let n = nd * nx;
                     sv.out.resize(c.times.len() * n, 0.0);
                     let (o, s) = (&mut sv.out, &sv.s);
                     for ti in c.nfin..c.times.len() { o[ti * n..(ti + 1) * n].copy_from_slice(s); }
@@ -1325,14 +1428,14 @@ impl Problem {
                 let acc = if is_sig { &mut ds[..] } else { &mut dy[..] };
                 let l = l as usize;
                 if l < nx {
-                    if let Some(sv) = st.as_deref() { for f in 0..nf { acc[f] += d * sv.out[(ti * nf + f) * nx + l]; } }
+                    if !fwd { sdx.push((k, is_sig, l, d)); } // adjoint: the state part comes from lambda
+                    else if let Some(sv) = st.as_deref() { for (di, &f) in dyn_.iter().enumerate() { acc[f] += d * sv.out[(ti * nd + di) * nx + l]; } }
                 } else if l < nx + np {
                     let kk = l - nx;
                     match (self.asg.iter().find(|e| e.0 == kk), st.as_deref()) {
                         // an event-assigned parameter: its derivative at this output time (c recorded there)
                         (Some(&(_, qc)), Some(sv)) if !sv.out_c.is_empty() => {
-                            let nk = sv.c.len() / nf;
-                            for f in 0..nf { acc[f] += d * sv.out_c[(ti * nf + f) * nk + qc]; }
+                            for (di, &f) in dyn_.iter().enumerate() { acc[f] += d * sv.out_c[(ti * nd + di) * nk + qc]; }
                         }
                         _ => for f in 0..nf { acc[f] += d * dpre[kk * nf + f]; },
                     }
@@ -1343,11 +1446,64 @@ impl Problem {
                 }
             }
         }
+        if let Some(data) = adj {
+            // a parameter an event sets must not depend on the estimated ones before it either (its derivative would
+            // change at the event, which the backward pass does not carry): else forward sensitivities
+            if self.asg.iter().any(|&(k, _)| dpre[k * nf..(k + 1) * nf].iter().any(|&d| d != 0.0)) { return Err(ADJ_FAILED.into()); }
+            // the comparisons whose crossing times move with the estimated parameters: those of a state, and those
+            // of a parameter that depends on the estimated ones (Smith's `time >= t_ins` does not)
+            let setup = self.sens_setup(c.model);
+            let moved = |k: usize| dpre[k * nf..(k + 1) * nf].iter().any(|&d| d != 0.0);
+            let mut moving = vec![false; m.n_comparisons()];
+            for &(cq, what) in &setup.sw_at {
+                if what != u32::MAX && ((what as usize) < nx || moved(self.dir_ks[what as usize - nx])) { moving[cq as usize] = true; }
+            }
+            // the seeds: d nllh / d x at each output time, through the observables and noise of its measurements
+            seeds.clear();
+            seeds.resize(c.nfin * nx, 0.0);
+            for &(k, is_sig, l, d) in sdx.iter() {
+                let (ti, o, q) = c.meas[k];
+                let (gy, gs) = self.dnll(q, o, pred[k * stride], pred[k * stride + 1], data);
+                seeds[ti * nx + l] += d * if is_sig { gs } else { gy };
+            }
+            lam0.resize(nx, 0.0);
+            quad.clear();
+            quad.resize(nk, 0.0);
+            let ok = m.adjoint_backward(w, &setup, fin, seeds, self.rtol, &moving, lam0, quad);
+            *traj = w.traj.take();
+            if !ok { return Err(ADJ_FAILED.into()); }
+            // dnllh/dtheta (state part) = sum_q quad_q dp_q/dtheta + lambda(t0) . dx0/dtheta
+            adj_g.clear();
+            adj_g.resize(nf, 0.0);
+            for (qk, &k) in self.dir_ks.iter().enumerate() {
+                if quad[qk] != 0.0 { for (g, &dp) in adj_g.iter_mut().zip(&dpre[k * nf..(k + 1) * nf]) { *g += quad[qk] * dp; } }
+            }
+            for i in 0..nx {
+                if lam0[i] != 0.0 { for (g, &dp) in adj_g.iter_mut().zip(&dpre[(np + i) * nf..(np + i + 1) * nf]) { *g += lam0[i] * dp; } }
+            }
+            *adj_used = true;
+        }
         Ok(())
     }
 
+    /// d nllh / d y and d nllh / d sigma of measurement q (observable o) at (y, sigma), with the data the
+    /// objective uses; 0 where its likelihood is undefined (the objective reports that).
+    fn dnll(&self, q: usize, o: usize, y: f64, sig: f64, data: Option<&Data>) -> (f64, f64) {
+        let (value, w) = data.map_or((self.measurements[q].value, 1.0), |d| (d.values[q], d.weights[q]));
+        if w == 0.0 { return (0.0, 0.0); }
+        let ob = &self.observables[o];
+        let (hy, dh) = ob.transform.h(y);
+        let r = hy - ob.transform.h(value).0;
+        if !r.is_finite() || !(sig > 0.0) || !sig.is_finite() { return (0.0, 0.0); }
+        match ob.noise {
+            Noise::Normal => (w * r / (sig * sig) * dh, w * (1.0 / sig - r * r / (sig * sig * sig))),
+            Noise::Laplace => (w * r.signum() / sig * dh, w * (1.0 / sig - r.abs() / (sig * sig))),
+        }
+    }
+
     /// Every condition at theta (in parallel), into s.
-    fn run(&self, theta: &[f64], grad: bool, s: &mut Scratch) -> Result<(), String> {
+    /// `adj`: an adjoint gradient where a condition allows one (Some, with the objective's data).
+    fn run(&self, theta: &[f64], grad: bool, adj: Option<Option<&Data>>, s: &mut Scratch) -> Result<(), String> {
         if theta.len() != self.free.len() { return Err(format!("expected {} parameter values, got {}", self.free.len(), theta.len())); }
         if let Some(f) = theta.iter().position(|v| !v.is_finite()) {
             let (id, scale) = (&self.params[self.free[f]].id, self.params[self.free[f]].scale);
@@ -1368,7 +1524,10 @@ impl Problem {
             dpv[j] = sc.dunscale(theta[f]);
         }
         let (pv, dpv) = (&*pv, &*dpv);
-        conds.par_iter_mut().zip(self.conds.par_iter()).for_each(|(cs, c)| { cs.err = self.condition(c, cs, pv, dpv, grad).err(); });
+        conds.par_iter_mut().zip(self.conds.par_iter()).for_each(|(cs, c)| {
+            let a = adj.filter(|_| self.adjoint_condition(c));
+            cs.err = self.condition(c, cs, pv, dpv, grad, a).err();
+        });
         for cs in conds.iter_mut() { if let Some(e) = cs.err.take() { return Err(e); } }
         Ok(())
     }
@@ -1401,7 +1560,9 @@ impl Problem {
         let nf = self.free.len();
         let stride = 2 + 2 * nf;
         self.with_scratch(|s| {
-            self.run(theta, grad || jac, s)?;
+            // adjoint gradients for the objective alone; a residual Jacobian needs every dy/dtheta (forward)
+            let adj = (grad && !jac && self.gradient == Gradient::Adjoint).then_some(data);
+            self.run(theta, grad || jac, adj, s)?;
             let nm = self.measurements.len();
             let mut e = Eval { nllh: 0.0, ..Default::default() };
             if grad { e.grad = vec![0.0; nf]; }
@@ -1450,6 +1611,9 @@ impl Problem {
                     if jac { e.jac.extend((0..nf).map(|f| sw * dh * dy[f] / sig)); }
                 }
             }
+            if grad {
+                for cs in s.conds.iter().filter(|cs| cs.adj_used) { for (g, &a) in e.grad.iter_mut().zip(&cs.adj_g) { *g += a; } }
+            }
             for &(f, pr) in &self.priors {
                 let (v, d) = pr.nlp(self.params[self.free[f]].scale, theta[f]);
                 if !v.is_finite() { return Err(format!("parameter '{}' is outside the support of its prior", self.params[self.free[f]].id)); }
@@ -1471,7 +1635,7 @@ impl Problem {
     pub fn predict(&self, theta: &[f64]) -> Result<(Vec<f64>, Vec<f64>), String> {
         let stride = 2 + 2 * self.free.len();
         self.with_scratch(|s| {
-            self.run(theta, false, s)?;
+            self.run(theta, false, None, s)?;
             Ok(self.loc.iter().map(|&(ci, k)| (s.conds[ci].pred[k * stride], s.conds[ci].pred[k * stride + 1])).unzip())
         })
     }
@@ -1482,7 +1646,7 @@ impl Problem {
         let nf = self.free.len();
         let stride = 2 + 2 * nf;
         self.with_scratch(|s| {
-            self.run(theta, true, s)?;
+            self.run(theta, true, None, s)?;
             let mut y = Vec::with_capacity(self.loc.len());
             let mut dy = Vec::with_capacity(self.loc.len() * nf);
             for &(ci, k) in &self.loc {
@@ -1515,7 +1679,7 @@ impl Problem {
     pub fn simulate_measurements(&self, theta: &[f64]) -> Result<Vec<f64>, String> {
         let stride = 2 + 2 * self.free.len();
         self.with_scratch(|s| {
-            self.run(theta, false, s)?;
+            self.run(theta, false, None, s)?;
             Ok(self.loc.iter().map(|&(ci, k)| s.conds[ci].pred[k * stride]).collect())
         })
     }

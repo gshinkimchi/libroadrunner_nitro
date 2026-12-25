@@ -1,0 +1,134 @@
+{
+ "Alkan_SciSignal2018": {
+  "n_free": 44,
+  "seconds": 0.17100024223327637
+ },
+ "Armistead_CellDeathDis2024": {
+  "n_free": 14,
+  "seconds": 0.0
+ },
+ "Bachmann_MSB2011": {
+  "n_free": 113,
+  "seconds": 0.06378316879272461
+ },
+ "Beer_MolBioSystems2014": {
+  "n_free": 72,
+  "seconds": 0.021839618682861328
+ },
+ "Bertozzi_PNAS2020": {
+  "n_free": 8,
+  "seconds": 0.0020036697387695312
+ },
+ "Blasi_CellSystems2016": {
+  "n_free": 9,
+  "seconds": 0.0
+ },
+ "Boehm_JProteomeRes2014": {
+  "n_free": 9,
+  "seconds": 0.0
+ },
+ "Borghans_BiophysChem1997": {
+  "n_free": 23,
+  "seconds": 0.0
+ },
+ "Brannmark_JBC2010": {
+  "n_free": 22,
+  "seconds": 0.01562976837158203
+ },
+ "Bruno_JExpBot2016": {
+  "n_free": 13,
+  "seconds": 0.0
+ },
+ "Crauste_CellSystems2017": {
+  "n_free": 12,
+  "seconds": 0.0
+ },
+ "Elowitz_Nature2000": {
+  "n_free": 21,
+  "seconds": 0.016153335571289062
+ },
+ "Fiedler_BMCSystBiol2016": {
+  "n_free": 22,
+  "seconds": 0.0
+ },
+ "Fujita_SciSignal2010": {
+  "n_free": 19,
+  "seconds": 0.005236625671386719
+ },
+ "Giordano_Nature2020": {
+  "n_free": 50,
+  "seconds": 0.0060122013092041016
+ },
+ "Isensee_JCB2018": {
+  "n_free": 46,
+  "seconds": 0.252838134765625
+ },
+ "Lang_PLOSComputBiol2024": {
+  "n_free": 294,
+  "seconds": 11.517678499221802
+ },
+ "Laske_PLOSComputBiol2019": {
+  "n_free": 13,
+  "seconds": 0.06528735160827637
+ },
+ "Liu_IFACPapersOnLine2025": {
+  "n_free": 9,
+  "seconds": 0.0
+ },
+ "Lucarelli_CellSystems2018": {
+  "n_free": 84,
+  "seconds": 0.12915492057800293
+ },
+ "Okuonghae_ChaosSolitonsFractals2020": {
+  "n_free": 16,
+  "seconds": 0.0
+ },
+ "Oliveira_NatCommun2021": {
+  "n_free": 12,
+  "seconds": 0.0
+ },
+ "Perelson_Science1996": {
+  "n_free": 3,
+  "seconds": 0.0
+ },
+ "Rahman_MBS2016": {
+  "n_free": 9,
+  "seconds": 0.0
+ },
+ "Raia_CancerResearch2011": {
+  "n_free": 39,
+  "seconds": 0.01592421531677246
+ },
+ "Raimundez_PCB2020": {
+  "n_free": 136,
+  "seconds": 2.365049123764038
+ },
+ "SalazarCavazos_MBoC2020": {
+  "n_free": 6,
+  "seconds": 0.12645697593688965
+ },
+ "Schwen_PONE2014": {
+  "n_free": 30,
+  "seconds": 0.011331319808959961
+ },
+ "Smith_BMCSystBiol2013": {
+  "n_free": 25,
+  "seconds": 1.0977394580841064
+ },
+ "Sneyd_PNAS2002": {
+  "n_free": 15,
+  "seconds": 0.002074003219604492
+ },
+ "Weber_BMC2015": {
+  "n_free": 36,
+  "seconds": 0.015741348266601562
+ },
+ "Zhao_QuantBiol2020": {
+  "n_free": 28,
+  "seconds": 0.0
+ },
+ "Zheng_PNAS2012": {
+  "n_free": 46,
+  "seconds": 0.015802383422851562
+ }
+}

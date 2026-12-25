@@ -116,6 +116,15 @@ impl PyFitProblem {
 
     fn set_tol(&mut self, rtol: f64, atol: f64) -> PyResult<()> { self.h.set_tol(rtol, atol).map_err(verr) }
 
+    /// How gradients of the objective are computed: 'forward' (forward sensitivities, the default) or 'adjoint'
+    /// (one backward run per condition, where the condition allows it; forward elsewhere).
+    #[getter] fn gradient_method(&self) -> &'static str {
+        match self.h.gradient() { crate::fit::problem::Gradient::Forward => "forward", crate::fit::problem::Gradient::Adjoint => "adjoint" }
+    }
+    #[setter] fn set_gradient_method(&mut self, v: &str) -> PyResult<()> { self.h.set_gradient(v).map_err(verr) }
+    /// Per simulated condition: (id, None if its gradient can be adjoint, else why it uses forward sensitivities).
+    fn adjoint_coverage(&mut self) -> PyResult<Vec<(String, Option<String>)>> { Ok(self.get()?.adjoint_coverage()) }
+
     /// The model (SBML text).
     #[getter] fn sbml(&self) -> String { self.h.def.sbml.clone() }
     #[getter] fn free_ids(&mut self) -> PyResult<Vec<String>> { Ok(self.get()?.free_ids()) }

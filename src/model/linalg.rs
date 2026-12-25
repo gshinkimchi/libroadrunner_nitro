@@ -408,6 +408,19 @@ pub(super) fn sparse_solve(piv: &[usize], lo: &[(u32, u32, f64)], up: &[(u32, u3
     }
 }
 
+/// Solve A^T x = b with the factors of A from `lu_btf` or `SparseLu::factor` (A = P^T L U): U^T z = b, L^T y = z,
+/// then the row swaps undone. Each list is walked backwards, scattering a finished value into the rows it feeds.
+pub(super) fn sparse_solve_t(piv: &[usize], lo: &[(u32, u32, f64)], up: &[(u32, u32, f64)], b: &mut [f64]) {
+    // U^T: rows of `up` come in reverse solve order, each its off-diagonals then (i, i, 1/u_ii); backwards, a row's
+    // diagonal comes first, finishing b[i], whose multiples then leave the later rows
+    for &(i, k, u) in up.iter().rev() {
+        if i == k { b[i as usize] *= u } else { b[k as usize] -= u * b[i as usize] }
+    }
+    // L^T (unit diagonal): rows in solve order, so backwards each row is finished before it feeds earlier ones
+    for &(i, k, l) in lo.iter().rev() { b[k as usize] -= l * b[i as usize]; }
+    for (c, &p) in piv.iter().enumerate().rev() { if p != c { b.swap(c, p); } }
+}
+
 pub(super) fn inf_norm(x: &[f64]) -> f64 { x.iter().fold(0.0f64, |m, v| m.max(v.abs())) }
 
 #[cfg(test)]
@@ -421,6 +434,21 @@ mod tests {
         let mut x = b.to_vec();
         super::sparse_solve(&piv, &lo, &up, &mut x);
         x
+    }
+
+    #[test]
+    fn transposed_solve_inverts_a_transpose() {
+        let n = 4;
+        let a = [4.0, 1.0, 0.0, 2.0, 0.5, 3.0, 1.0, 0.0, 0.0, 2.0, 5.0, 1.0, 1.0, 0.0, 0.5, 0.3];
+        let (mut m, mut piv, mut lo, mut up) = (a.to_vec(), vec![0; n], vec![], vec![]);
+        assert!(super::lu_btf(&mut m, n, &mut piv, &mut lo, &mut up));
+        let b = [1.0, -2.0, 0.5, 3.0];
+        let mut x = b.to_vec();
+        super::sparse_solve_t(&piv, &lo, &up, &mut x);
+        for j in 0..n {
+            let r: f64 = (0..n).map(|i| a[i * n + j] * x[i]).sum();
+            assert!((r - b[j]).abs() < 1e-12, "row {j}: {r} vs {}", b[j]);
+        }
     }
 
     #[test]

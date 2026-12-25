@@ -407,7 +407,7 @@ stop for long periods when the trajectories entered stiff regions. Use profiles 
 (section~\ref{sec:samplewhich}); if a sample is needed, adaptive Metropolis, which has a fixed cost per iteration and
 reports its progress steadily.
 
-\paragraph{The evidence.} Four problems of the PEtab collection, NUTS beside adaptive Metropolis (Theo, 12 threads;
+\paragraph{The evidence.} Four problems of the PEtab collection, NUTS beside adaptive Metropolis (a second computer, 12 threads;
 \code{benchmarks/results}). The projected times are to an effective sample size of 400 for every parameter, from
 the short runs, and are lower bounds.
 \begin{center}
@@ -622,7 +622,7 @@ difference of the samplers, not of the simulators (pyPESTO's usual simulator, AM
 roadrunner\_nitro separately: \code{benchmarks/petab\_gate.py} checks every simulation and log-likelihood of the
 PEtab collection against AMICI's). roadrunner\_nitro ran 4 chains of 200\,000 iterations at 6
 temperatures (175 s); pyPESTO ran 4 independent runs of 1\,000\,000 iterations, also at 6 temperatures (56 minutes
-each, on Theo, a second computer). A third sampler, NUTS (section~\ref{sec:nuts}), which shares nothing with the
+each, on a second computer). A third sampler, NUTS (section~\ref{sec:nuts}), which shares nothing with the
 other two but the objective, ran 4 chains of 10\,000 draws (R-hat 1.0004, effective sample size at least 14\,000)
 as a referee. The script is \code{benchmarks/sample\_vs\_pypesto.py}; the results are in \code{benchmarks/results}.
 
@@ -824,29 +824,41 @@ Option & Default & Meaning \\
 
 For the usual question, how precisely the data determine each parameter of an ODE model, \textbf{use profile
 likelihood first, the bootstrap as a check, and sampling only when the question needs it}. Where the data determine
-a model's parameters, the three give the same intervals and profiles get there fastest. Where the data leave
+a model's parameters, the three give the same intervals. Profiles and the bootstrap always finish, in times that grow
+with the number of parameters; how long Metropolis needs cannot be told in advance, and on three of the problems
+below it did not converge in 35 to 80 hours. Where the data leave
 parameters undetermined, only the profile says so plainly; the other two report intervals that depend on the
 parameters' bounds, and in a model with many undetermined parameters they can differ from the profile even for the
 parameters the data do determine. The evidence follows.
 
 \paragraph{Three methods, each run to completion.} Profiles (95\%), a parametric bootstrap (1000 replicates) and
 adaptive Metropolis (4 chains, all started at the best fit, without tempering, run until R-hat was at most 1.01 and
-every parameter had a bulk and tail effective sample size of at least 100 per chain) were run without time limits
-on the small and medium problems of the PEtab Benchmark Collection, each after a fit of 50 starts, on Theo, a second computer
-with 12 threads (\code{benchmarks/compare\_methods.py}; results in \code{benchmarks/results}; the tables below are
-generated from them by \code{figures/make\_method\_tables.py}):
+every parameter had a bulk and tail effective sample size of at least 100 per chain, or until a time limit of 36
+hours, raised to 80 for the later problems) were run on problems of the PEtab Benchmark Collection with 3 to 30
+estimated parameters, each after a fit of 50 starts. Each problem ran all three methods on one computer, one of three with 12
+to 16 threads each (\code{benchmarks/compare\_methods.py}; results in \code{benchmarks/results}). Table
+\ref{tab:methodtimes} gives the times, and the tables after the patterns below every interval; all are generated from
+the results by \code{figures/make\_method\_tables.py}.
 
 \input{chapters/method_tables}
 
-\paragraph{Time.} Profiles took at most 3 minutes on every problem (Sneyd, 15 parameters); the bootstrap took from
-0.2 s to 43 minutes, and Metropolis from 1 s to more than 2 hours. The cost of a sample depends less on the size of a
-model than on how well its data determine it: Boehm, 7 of its 9 parameters determined, converged after 20\,000
-iterations (9 s); Rahman, 1 of 9 determined, needed 660\,000 (20 minutes); Salazar-Cavazos, 3 of 6 and slow to
-simulate, 510\,000 (2 hours 40 minutes); Sneyd, 10 of 15 determined, 5.8 million (2 hours 17 minutes, against
-2.9 minutes for its profiles). On two medium problems, Oliveira (12 parameters) and Okuonghae (16), Metropolis had not
-converged after 150 million iterations per chain (15 hours each, the first on Theo, the second on TyComputer, a
-similar computer); Oliveira's largest R-hat came down to 1.07 only after 224 million (22 hours), with 7 of its 12
-parameters still short of the convergence rule. Their profiles took minutes.
+\paragraph{Time.} Profiles took under 15 minutes on most problems, and from 40 minutes to 2.8 hours on five of the
+seven largest: Zhao (28 parameters), Brannmark (22), Schwen (30), Elowitz (21, an oscillator) and Borghans (23, another
+oscillator); on Smith (25 parameters, but 133 species simulated in 35 experiments, slow to simulate) they took 9.3
+hours. The bootstrap took from a fraction of a second to 4.3 hours (Schwen), and 72 hours on Smith. Metropolis
+converged on most problems, in times from a second to 16 hours (Smith), but on four it did not converge at all: Oliveira (12 parameters) in 45
+hours, Okuonghae (16) in 35, and Elowitz (21) and Borghans (23) in 80, against minutes to three hours for their
+profiles. Profiles were the faster by a wide margin: in the median Metropolis took about 20 times as long, at least
+10 times as long on 12 of the 21 problems, and on the four above it gave no answer at all. It was the faster on two,
+Laske (3 minutes against 13 for the profiles) and Schwen (57 against 87), and less than 10 times as long on the
+other seven, Smith among them (1.7 times: on a model this slow to simulate, every method is slow, and the
+bootstrap the slowest, at 7.7 times the profiles). Its cost follows neither the size of the model nor how many parameters the data leave
+undetermined: Schwen, with 30 parameters, 17 of them undetermined, converged after 1.7 million iterations (under an
+hour), while Oliveira, with 12, had not after 337 million; Fujita (19 parameters), Fiedler (22) and Zhao (28)
+converged in 2.5, 1.1 and 2.1 hours. Profiles and the bootstrap always finished, in times set by the number of parameters and the cost of a
+simulation; Metropolis may stop only at its time limit, and nothing seen beforehand says which kind of problem it
+faces. The two runs whose final summaries were lost to a fault in the comparison script, since fixed, report their
+diagnostics but not their intervals (``lost'' in the tables).
 
 \paragraph{One problem left out.} Crauste et al.\ (2017, 12 parameters) is not in the tables. Its 50-start fit stopped
 at an objective of 269.39, far above the 190.96 of the published parameters; and its model cannot be simulated, by
@@ -858,7 +870,11 @@ instead of being reported as converged.)
 \paragraph{What they say.} Four patterns, in the tables above.
 \begin{enumerate}
   \item \textbf{A model whose data determine its parameters}: the three agree. All 9 of Blasi's parameters, all 3 of
-        Perelson's, 7 of Boehm's 9: the intervals agree to within a few per cent of their width. For the standard
+        Perelson's, 7 of Boehm's 9, all 13 of Laske's and of Bruno's: the intervals agree to within a few per cent of
+        their width, 13 per cent at most in the median. Larger models whose data determine most of their parameters
+        do the same for those parameters: Fiedler (14 of 22) and Schwen (13 of 30) within 4 per cent, and Zhao (22
+        of 28) and Smith (16 of 25) nearly so, their bootstrap intervals 0.94 and 1.18 and their Metropolis
+        intervals 1.11 and 0.99 of the profile's width in the median. For the standard
         deviation of the measurement noise the bootstrap tends to run a little low and Metropolis a little high, for
         the reasons given in section~\ref{sec:samplevalid}.
   \item \textbf{A parameter the data do not determine} (a dagger in the tables): the profile is open, and says so. The
@@ -866,8 +882,11 @@ instead of being reported as converged.)
         bounds, so they describe the bounds rather than the data, and they disagree with each other. Bertozzi's
         \code{R0\_CA}, bounds 1.5 and 5: 3.26 to 5 by the bootstrap, 1.67 to 4.86 by Metropolis. Rahman's
         \code{infected\_normal\_transmission}, bounds $10^{-3}$ and $10^{3}$: 47.7 to 1000 against 1.11 to 847.
-  \item \textbf{A model with many undetermined parameters} (Rahman, 8 of 9; Liu, 5 of 9): even the parameters the data
-        do determine get different intervals. Rahman's \code{behavioural\_change\_rate}: profile
+  \item \textbf{A model with many undetermined parameters} (Rahman, 8 of 9; Liu, 5 of 9; Okuonghae, 15 of 16; Elowitz,
+        15 of 21; Brannmark, 10 of 22): even the parameters the data do determine get different intervals. Okuonghae's
+        one determined parameter gets a bootstrap interval a quarter of the profile's width; Elowitz's six, bootstrap
+        intervals 0.64 and Metropolis intervals 1.40 of the profile's width in the median; Brannmark's twelve, 0.61
+        and 0.93. Rahman's \code{behavioural\_change\_rate}: profile
         $2.6 \times 10^{-8}$ to $6.6 \times 10^{-7}$, bootstrap $4.3 \times 10^{-8}$ to $4.3 \times 10^{-7}$,
         Metropolis $2.7 \times 10^{-7}$ to $5.1 \times 10^{-7}$. Liu's \code{phi}: 1.83 to 7.77, 2.24 to 9.03, and 1.75 to
         3.64. The methods treat the undetermined parameters differently. The profile takes, for each value of
@@ -880,13 +899,18 @@ instead of being reported as converged.)
         its intervals still came out far narrower than the profile's and Metropolis's, which agree with each other:
         \code{k1} 1.65 to 3.11 against 0.0026 to 7.29 and 0.0058 to 6.05. Each replicate is refitted from the best
         point, and along the directions the data do not determine the new data give no reason to move far, so the
-        replicates stay close to the fit, as Liu's \code{beta} did. Where replicates are really lost (fits that could
-        not be evaluated or ran out of evaluations: 362 of 1000 on Oliveira's model), the ones lost are those the data constrain least,
-        and the intervals narrow further; several starts per replicate (\code{n\_starts}) guard against that.
+        replicates stay close to the fit, as Liu's \code{beta} did. Borghans's model shows it most: all 1000
+        replicates used, and the intervals of the 19 parameters the profiles determine are in the median 0.03 of the
+        profile's width (its Metropolis run did not converge, so there is no third opinion). Where replicates are
+        really lost (fits that could not be evaluated or ran out of evaluations: 362 of 1000 on Oliveira's model), the
+        ones lost are those the data constrain least, and the intervals narrow further; several starts per replicate
+        (\code{n\_starts}) guard against that, though not always: on Zhao's model 231 of 1000 were lost with one start
+        and 230 with five, so its bootstrap intervals rest on 770 replicates.
   \item \textbf{How each replicate is fitted matters.} Oliveira's model (12 parameters, 120 measurements) took four
         bootstraps of 1000 replicates to get right, and each step changed the intervals:
         \begin{center}
-        \small
+        \footnotesize
+        \resizebox{\ifdim\width>\linewidth\linewidth\else\width\fi}{!}{%
         \begin{tabular}{lrrll}
         \toprule
         Replicate fits & Time & Used & \code{t\_1} & \code{beta\_2} \\
@@ -899,7 +923,7 @@ instead of being reported as converged.)
         \midrule
         profile & & & 29.2 -- 29.7 & open on both sides \\
         \bottomrule
-        \end{tabular}
+        \end{tabular}}
         \end{center}
         With one start, 362 replicates were lost, and every survivor returned the same \code{beta\_2}: an interval of
         zero width for a parameter the data do not determine. Five starts, keeping any start whose fit stopped at a
@@ -924,9 +948,12 @@ instead of being reported as converged.)
         well the data determine its parameters. Its noise parameters are fixed at 1 in the problem's files, while the
         objective at the best fit, 7905 over 120 measurements, puts the typical misfit near 11 of those units. The
         noise is stated about eleven times too small, or the model cannot follow the data that closely, and either
-        way every interval above, from all three methods, is too narrow. Estimate the noise with the parameters
-        (section~\ref{sec:sigma}) before reading such intervals as uncertainties.
+        way every interval above, from all three methods, is too narrow. Smith's model is the same: its noise is
+        fixed at 1, and an objective of 20\,922 over 62 measurements puts the typical misfit near 26. Estimate the
+        noise with the parameters (section~\ref{sec:sigma}) before reading such intervals as uncertainties.
 \end{enumerate}
+\input{chapters/method_intervals}
+
 The profile interval is the one with a meaning that does not depend on the bounds: the values the data do not rule
 out (section~\ref{sec:stderr}). Where the methods disagree, it is the one to report, with its open sides, and the
 undetermined parameters are better fixed, given priors from other measurements, or removed from the model than
@@ -953,13 +980,17 @@ symptomatic initial concentration: $10^{-11.3}$ here, $10^{-7.8}$ in pyPESTO's s
 them, they disagreed. The difficulty is the posterior, not the code, and a low R-hat early in a run is no proof of
 convergence: the chains can agree because they have all missed the same region.
 
-\paragraph{If a sample is needed.} Plan for the cost. Metropolis scales badly as models grow: each chain moves one
-step at a time, and the number of steps it needs to cross a posterior with long, narrow valleys and undetermined
-directions grows quickly with the number of parameters. For a model of more than about ten parameters, run on a
-cluster with 40 to 60 cores, more for larger models, with one chain per core. More cores do not make a chain faster;
-they make more chains, whose effective samples add up, so the effective sample size grows in proportion to the
-cores while each chain settles in its own time. Expect hours to days. Start the chains at the best fit, check R-hat
-and the effective sample sizes as the run goes, and treat an early low R-hat with suspicion.
+\paragraph{If a sample is needed.} Plan for a cost that cannot be known in advance. In the comparison above
+Metropolis converged on 17 of the 21 problems, in times from a second to 16 hours, and on the other four did not
+converge in 35 to 80 hours. Which kind a problem is did not follow from its size or from how many parameters the
+data leave undetermined (Schwen, 30 parameters, converged in under an hour; Oliveira, 12, had not in 45), and
+nothing seen before the run told them apart. The slow cases are posteriors with long, narrow valleys, or with
+regions the chains reach only late, which a chain moving one step at a time crosses slowly. So set a time limit,
+check R-hat and the effective sample sizes as the run goes, and if after some hours the run is still far from
+converging, do not count on more time: Oliveira's largest R-hat was still 1.08 after 337 million iterations. More
+cores do not make a chain faster; they make more chains, whose effective samples add up, so a computer with many
+cores shortens a run that will converge, but does not rescue one that will not. Start the chains at the best fit,
+and treat an early low R-hat with suspicion.
 
 \paragraph{Prior information does not need a sampler.} A rate constant measured independently, say $0.10 \pm 0.03$,
 enters a fit as a prior, which acts as one more data point (section~\ref{sec:priors}); the profiles then give
@@ -970,8 +1001,9 @@ not, a sample mostly shows the shape of the prior, which was known before.
 sampling adds nothing that profiles and the bootstrap do not give, and it costs far more; where the data leave
 parameters undetermined, its intervals depend on the bounds chosen for them. Prediction bands come
 from the linear (Fisher) approximation or from a bootstrap ensemble (section~\ref{sec:bands}), whose parameter sets
-are each a complete fit to the data. Use profile likelihood or the bootstrap. Sampling scales badly as models grow,
-and remains available for a reader who wants a posterior for its own sake, on a cluster for any but small models.
+are each a complete fit to the data. Use profile likelihood or the bootstrap. Sampling's cost cannot be told from the
+model in advance, from seconds to days without converging, and it remains available for a reader who wants a
+posterior for its own sake, with a time limit set.
 
 \paragraph{Costs at a glance.}
 
@@ -982,16 +1014,159 @@ Method & Cost & Use \\
 \midrule
 Laplace & seconds & a first look at the joint uncertainty; lists poorly determined parameters; misleading
   for skewed or curved posteriors \\
-Metropolis & minutes to hours & posterior samples when the question needs them (above); tempering for several
+Metropolis & seconds to days, not known in advance; may not converge & posterior samples when the question needs them (above); tempering for several
   separate regions of good fits \\
 NUTS & hours to days & experimental, not recommended: slow on stiff models and long, curved posteriors, and can
   stall without warning (section~\ref{sec:nuts}) \\
-Profiles & seconds to minutes & the first choice: confidence intervals, and which parameters can be estimated
+Profiles & seconds to a few hours & the first choice: confidence intervals, and which parameters can be estimated
   from the data (section~\ref{sec:intervals}) \\
-Bootstrap & minutes & a check of the profile intervals; prediction bands (section~\ref{sec:intervals}) \\
+Bootstrap & seconds to a few hours & a check of the profile intervals; prediction bands (section~\ref{sec:intervals}) \\
 \bottomrule
 \end{tabularx}
 \end{center}
 
 \paragraph{Further reading.} \citet{gelman2013} for Bayesian analysis in general; \citet{betancourt2017} for
 Hamiltonian Monte Carlo; \citet{ballnus2017} for MCMC on ODE models in systems biology.
+
+\section{When a run takes too long}
+\label{sec:runtime}
+
+Calibrating a model is as much craft as method. No one choice of optimizer, tolerance or number of replicates suits
+every model, and on a large one expect to spend some runs finding the settings that suit it: start with the defaults,
+see where the time goes, and change one thing at a time. This section lists what controls the time of each method
+and what each change costs, measured on the slowest problem of the comparison above, the model of insulin signalling of
+\citet{smith2013}: 133 species, 367 reactions and 3 events, 25 estimated parameters, and 62 measurements in 35
+experimental conditions. On a 12-thread computer its fit of 50 starts took 17 hours, its profiles 9 (after a first
+pass of 5 that found a better point), its bootstrap of 1000 replicates 72, and Metropolis 16 (converged).
+
+\paragraph{Where the time goes.} Every method is made of local fits, and a local fit is made of steps. One step of the
+default optimizer (trust-region least squares) needs the residuals and their slopes with respect to every parameter,
+which come from one simulation with sensitivities (section~\ref{sec:objective}). On one core:
+\begin{center}
+\footnotesize
+\begin{tabular}{lrl}
+\toprule
+Part of one step & Time & \\
+\midrule
+the simulation of the 133 states, in all 35 conditions & 0.42 s & about 5\% \\
+a Jacobian and its factorization at every integration step & about 1.7 s & about 15\% \\
+the sensitivities to the 25 parameters, 0.33 s each & 8.3 s & about 80\% \\
+the optimizer's own arithmetic (62 residuals, 25 parameters) & under 0.01 s & \\
+\midrule
+one step & 10.5 s & \\
+\bottomrule
+\end{tabular}
+\end{center}
+Each parameter adds a copy of the model to integrate: how each of the 133 states changes with it. Those copies share
+the Jacobian and its factorization at each step, so each costs a little less than a simulation: 25 parameters cost
+about as much as 25 simulations, the same as forward finite differences would, and the result is exact. So the
+sensitivities are where the time goes, but they are not wasted: the cost of a step grows with the number of
+estimated parameters, and that number is the first thing to look at.
+
+The table was measured before the engine stopped integrating sensitivities for parameters that never enter the
+model's equations: observable scale factors and offsets, and noise parameters. Their state sensitivities are zero,
+yet each cost as much as any other. Smith's 9 scale factors took 29\% of its gradient; without them a step takes
+8.4~s instead of 10.5, with the same gradient to the last bit (on Bachmann's model, 113 parameters, a gradient now
+takes a seventh of its former time). Only the parameters of the model's equations count against the step, here 16.
+For many parameters of the equations, adjoint gradients (section~\ref{sec:adjoint}) make the cost of a gradient
+independent of their number.
+
+A local fit from near the best point took 30 to 75 steps (10 to 20 minutes on one core). Bootstrap replicates
+differed more: 12 of them, fitted side by side, took from 3 to 54 minutes each, 20 in the mean. None had failed; the
+slow ones had travelled furthest from the fit, one parameter by more than a factor of 1000, along directions the
+data do not determine. That is why the bootstrap of a model with undetermined parameters is slow, and why its
+profiles, which name those parameters, are the better first run.
+
+\paragraph{The settings, and what they do.}
+\begin{center}
+\footnotesize
+\begin{tabularx}{\textwidth}{lL{0.27\textwidth}Y}
+\toprule
+Setting & Where & Effect on Smith \\
+\midrule
+estimated parameters & the parameters given to \code{fit\_model} or \code{ModelFitter}; \code{estimate} in a PEtab parameter table
+  & each parameter of the model's equations costs about 0.33 s of every step; scales, offsets and noise parameters
+  almost nothing \\
+gradient method & \code{p.gradient\_method = 'adjoint'}, with \code{method='lbfgsb'} (section~\ref{sec:adjoint})
+  & a gradient whose cost does not grow with the number of parameters; Smith's events keep it on forward
+  sensitivities \\
+integrator tolerance & \code{p.rtol}, \code{p.atol} (default $10^{-8}$, $10^{-12}$) & $10^{-7}$: 1.3 times faster, the objective
+  changed by 0.0007; $10^{-6}$: 1.9 times faster, changed by 0.02 to 0.04 \\
+optimizer & \code{method=} of \code{fit}, \code{profile} and \code{bootstrap} & trust-region and Levenberg-Marquardt about
+  equal; L-BFGS-B 3.5 times slower (below) \\
+stopping tolerance & \code{ftol=}, \code{xtol=} of \code{fit} (default $10^{-8}$) & $10^{-6}$: 20\% faster, up to 0.5 above the
+  best fit; $10^{-4}$: 5 times faster but 50 to 130 above it \\
+starts & \code{n\_starts} of \code{fit} & proportional: 50 starts took 17 hours \\
+replicates & \code{n} of \code{bootstrap} & proportional: 200 instead of 1000 takes a fifth of the time, with rougher ends
+  to the intervals \\
+starts per replicate & \code{n\_starts} of \code{bootstrap} & about that many times the cost; on Zhao's model 5 starts lost
+  as many replicates as 1 \\
+which profiles & \code{params=} of \code{profile} & profile only the parameters you need \\
+points per profile & \code{max\_points} of \code{profile} (default 100) & caps the cost of a profile that stays open to a bound \\
+time limit & \code{callback} of \code{sample} & the only real control of Metropolis, whose cost cannot be told in advance \\
+threads & \code{threads=} everywhere (section~\ref{sec:performance}) & more cores, more fits at once \\
+\bottomrule
+\end{tabularx}
+\end{center}
+
+\paragraph{The integrator tolerance} is the cheapest saving: at $10^{-7}$ every simulation and every step is about 1.3
+times faster and the objective moves by less than a thousandth. Looser still, $10^{-6}$ nearly halves the time, but
+the objective then carries an error of a few hundredths, larger than the optimizer's stopping test (a relative change
+of $10^{-8}$, 0.0002 on an objective of 20 922), so the optimizer can spend its saved steps chasing integration noise.
+Loosen the two together, or not at all.
+\begin{lstlisting}[language=Python]
+p = fit.Problem.from_petab('Smith_BMCSystBiol2013/v1/problem.yaml')
+p.rtol, p.atol = 1e-7, 1e-11
+\end{lstlisting}
+
+\paragraph{The stopping tolerance} saves little. From three starts near the best fit:
+\begin{center}
+\footnotesize
+\begin{tabular}{lrrl}
+\toprule
+\code{ftol}, \code{xtol} & Time per fit & Steps & Objective at the end (best 20 922.14) \\
+\midrule
+$10^{-8}$ (default) & 575 to 1173 s & 34 to 74 & 20 922.15 \\
+$10^{-6}$ & 445 to 988 s & 26 to 61 & 20 922.16 to 20 922.61 \\
+$10^{-4}$ & 110 to 190 s & 5 to 10 & 20 973 to 21 056 \\
+\bottomrule
+\end{tabular}
+\end{center}
+Even with the default, the fits came within 0.1 of where they ended only at about 80\% of their time: the time goes
+into getting to the best fit, not into polishing it. $10^{-4}$ stops far short of it, and intervals built on such
+fits would be wrong. \code{profile} and \code{bootstrap} take \code{method=} but not the tolerances, which stay at
+the defaults.
+
+\paragraph{The optimizer.} The same three starts, each at its default tolerances, side by side on one computer:
+\begin{center}
+\footnotesize
+\begin{tabular}{lrrl}
+\toprule
+Method & Three fits & Steps per fit & Objective at the end \\
+\midrule
+trust-region least squares (\code{'trf'}, the default) & 2355 s & 34 to 74 & 20 922.15 \\
+Levenberg-Marquardt (\code{'lm'}) & 2044 s & 29 to 60 & 20 922.14 to 20 922.35 \\
+L-BFGS-B (\code{'lbfgsb'}) & over 8500 s & 82 to 186 & 20 922.24 to 20 922.34 \\
+\bottomrule
+\end{tabular}
+\end{center}
+The two least-squares methods are about equal, each the faster from some starts. L-BFGS-B sees only the gradient of
+the objective, where they see the slope of every residual, so it needs more steps of the same cost and stopped a
+little short (one of its fits was stopped at an hour). It would gain only if its gradient were much cheaper than the
+residuals' slopes, as adjoint gradients make it (section~\ref{sec:adjoint}; not for Smith, whose events keep it on
+forward sensitivities). A derivative-free method
+(\code{'nelder-mead'}) needs no sensitivities, but in 25 dimensions it needs thousands of simulations where these
+need tens of steps: try it only on a model whose simulations cannot be differentiated.
+
+\paragraph{Metropolis} has no setting that makes its cost predictable (section~\ref{sec:samplewhich}): give it a time limit, and continue the run if it is close to converging.
+\begin{lstlisting}[language=Python]
+import time
+stop = time.time() + 8 * 3600                     # eight hours
+s = p.sample(n=10_000_000, callback=lambda done, total, acc: time.time() > stop)
+\end{lstlisting}
+
+\paragraph{An order to try them in.} Profile first, and fix (or bound more tightly) the parameters whose profiles
+stay open: the remaining fits, profiles and bootstrap all get cheaper with each one removed. Set the integrator
+tolerance to $10^{-7}$. Run the bootstrap with 200 replicates to see what it says before running 1000, and only if
+its intervals are needed beside the profiles'. Leave the optimizer and its stopping tolerance at their defaults
+unless a trial shows otherwise. Give any sample a time limit.

@@ -1138,6 +1138,82 @@ p.to_linear(theta)                 # {'k1': ..., 'k2': ...} on the linear scale
 The integrator tolerances of every simulation are \code{p.rtol} and \code{p.atol} (default $10^{-8}$ and
 $10^{-12}$).
 
+\subsection{Adjoint gradients}
+\label{sec:adjoint}
+
+Forward sensitivities add, for each estimated parameter that enters the model's equations, a copy of the model to
+integrate: how every state changes with that parameter. Each copy costs a little less than a simulation, so a
+gradient over 25 such parameters costs about as much as 25 simulations. (Parameters that enter only the
+observables or the noise model, such as PEtab scale factors, offsets and noise parameters, change no state; they
+get no copy and cost almost nothing.) For a model with many parameters in its equations an \emph{adjoint}
+gradient is cheaper: its cost does not depend on their number.
+
+It works backwards. The model is simulated once and its solution kept. Then an adjoint vector $\lambda(t)$, one
+entry per state, is integrated from the last measurement time back to the start:
+\[
+  \frac{d\lambda}{dt} = -J(x(t))^{\top} \lambda ,
+\]
+with $J$ the model's Jacobian. At each measurement time $\lambda$ jumps by the derivative of that time's terms of
+the objective with respect to the states. Then the gradient is
+\[
+  \frac{dG}{d\theta} = \int_{t_0}^{T} \lambda^{\top} \frac{\partial f}{\partial \theta}\, dt
+    + \lambda(t_0)^{\top} \frac{dx_0}{d\theta} + \text{(the observables' and noise's own dependence on $\theta$)},
+\]
+where $f$ is the right-hand side of the model and $x_0$ its initial state. One backward run gives every entry of
+the gradient at once. Here the backward run is integrated by Rodas4, which restarts cleanly at each measurement's
+jump, and the integral is taken alongside it.
+
+\begin{lstlisting}[language=Python]
+p.gradient_method = 'adjoint'      # default 'forward'
+f, g = p.gradient(theta)           # the same gradient, computed backwards where possible
+p.adjoint_coverage()               # per condition: None, or why it uses forward sensitivities
+fits = p.fit(n_starts=20, method='lbfgsb')
+\end{lstlisting}
+
+What it covers, and what it does not:
+\begin{itemize}
+  \item \textbf{Conditions.} A condition uses the adjoint unless the condition is pre-equilibrated or has
+    steady-state measurements, or its model has delays, algebraic rules, random draws, time breakpoints, delayed
+    events, events that resize compartments, or events that set a parameter to a value that depends on something.
+    Events at fixed times are undone on the way back ($\lambda$ jumps by the transpose of the assignments'
+    Jacobian), and so are inputs switched at fixed times (Smith's insulin, set to 0, then 499\,999, then 0).
+    Switches in rate laws need nothing where the rate is continuous, such as \code{piecewise(x - b, x > b, 0)}.
+    What the adjoint cannot follow is a switch or trigger whose time moves with the parameters (it depends on a
+    state, or on an estimated parameter) where an event fires or the rate jumps, such as a step input at an
+    estimated time; that is found during the run, and the condition is redone with forward sensitivities.
+    \code{adjoint\_coverage()} lists the conditions and the reasons known before a run. The two can be mixed in
+    one problem, and a backward run that fails for any reason is redone forward, so an evaluation never fails
+    because of it.
+  \item \textbf{The objective's gradient only.} Trust-region least squares and Levenberg-Marquardt need the slope
+    of every residual (the residual Jacobian), which an adjoint does not give; they, \code{residual\_jacobian},
+    Fisher intervals and linear prediction bands always use forward sensitivities. The adjoint serves L-BFGS-B
+    (\code{method='lbfgsb'}), in fits, profiles and the bootstrap.
+  \item \textbf{Accuracy.} Against forward sensitivities, entries agree to about $10^{-8}$ in the median; the
+    largest differences seen were $4\times10^{-5}$ (set by the forward solution both are computed from: a tighter
+    backward run did not change them) and $3\times10^{-4}$ on one small entry.
+\end{itemize}
+
+One gradient on one core, 0.1 away from the published parameters (\code{benchmarks/adjoint\_check.py}):
+\begin{center}
+\footnotesize
+\begin{tabular}{lrrrr}
+\toprule
+Problem & Free parameters & Forward & Adjoint & \\
+\midrule
+Lucarelli (2018) & 84 & 0.70 s & 0.20 s & 3.5 times faster \\
+Lang (2024) & 294 & 42 s & 23 s & 1.8 times \\
+Bachmann (2011) & 113 & 1.0 s & 0.6 s & 1.6 times \\
+Raia (2011) & 39 & 0.027 s & 0.021 s & 1.3 times \\
+Smith (2013) & 25 & 8.4 s & 3.7 s & 2.3 times (3 events, an input) \\
+Boehm (2014) & 9 & 0.002 s & 0.004 s & 2 times slower \\
+\bottomrule
+\end{tabular}
+\end{center}
+A cheaper gradient is not yet a faster fit: L-BFGS-B, which needs only the gradient, takes more steps than
+trust-region least squares (on Smith's model 2.5 times as many, section~\ref{sec:runtime}). The adjoint pays for
+whole fits, profiles and bootstraps where its gradient is cheaper by more than that, so on models with many
+parameters in their equations; on small ones, keep the default.
+
 \section{Optimizers}
 \label{sec:optimizers}
 
@@ -1920,6 +1996,7 @@ choice; only the values differ. The values here include every constant, so they 
 In C, \code{fitGetInformationCriteria} returns the three values of a fit (chapter~\ref{ch:capi}).
 
 \section{Performance}
+\label{sec:performance}
 
 Every part of a fit runs inside the compiled engine: simulations, sensitivities, the objective and the
 optimizers. Conditions, starts, profile directions, bootstrap replicates and population members are spread over

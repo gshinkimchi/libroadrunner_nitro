@@ -138,6 +138,7 @@ impl Model {
                 // error test when the state it feeds is near 0, and switches are only checked after accepted steps).
                 // Cross with an Euler step of a few ulps to just past the switch, then restart there
                 let Some(tx) = self.cross_switch(w, t) else { return false };
+                if let Some(tr) = w.traj.as_deref_mut() { tr.broken = true; } // an Euler step: no interpolant
                 if sens { self.sens_jump(w, t, tx, true); } // w.f0: the rates before the crossing
                 t = tx;
                 bdf = bdf0;
@@ -180,6 +181,7 @@ impl Model {
             if te < tn && bdf { // state at the event from the interpolant; restart after it
                 self.bdf_interp(w, te);
                 w.s.copy_from_slice(&w.yn);
+                if let Some(tr) = w.traj.as_deref_mut() { tr.truncate_last(te); } // the step's polynomial ends at te
                 let Work { sens: so, bdf: bb, .. } = w;
                 if let Some(st) = so.as_deref_mut() { st.interp_into_s(bb, self.nx, te); }
             } else if te < tn { // redo the step exactly up to the event
@@ -193,6 +195,7 @@ impl Model {
             // across a whole pulse window evaluates the rates only at its end, and its error estimate misses the pulse)
             if t == brk { cross = brk; t = t.next_up().next_up(); w.bdf.order = 0; h = 0.0; }
             if sens && !cross.is_nan() { self.sens_jump(w, cross, t, false); }
+            if w.traj.is_some() && !cross.is_nan() { self.record_crossing(w, cross, t); }
             self.hist_push(w, t);
             if !self.push_row(w, t, outs) { return true; } // variable steps: the row before the events
             // (nothing changed up to t = tn and nothing pending: events_at would only evaluate the triggers again)

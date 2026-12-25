@@ -10,6 +10,7 @@ use crate::expr::{children, parse, Dag, Op, Tape};
 use std::sync::Mutex;
 use std::collections::HashMap;
 
+mod adjoint;
 mod dae;
 mod events;
 mod integrate;
@@ -21,6 +22,8 @@ mod ssa;
 mod steady;
 use integrate::*;
 use linalg::*;
+pub use adjoint::Traj;
+pub(crate) use integrate::BDF_BELOW_RTOL;
 pub use simulate::Rows;
 pub use steady::NewtonOpts;
 pub use mca::ReducedLu;
@@ -187,6 +190,8 @@ pub struct Work {
     pub rows: (Vec<f64>, Vec<f64>),
     /// forward sensitivities integrated with the state (`simulate_sens`)
     pub sens: Option<Box<SensState>>,
+    /// set: `simulate` records every BDF step's interpolant here, for `adjoint_backward`
+    pub traj: Option<Box<adjoint::Traj>>,
     /// `locate`: the last time before the located change (the other end of the bracket)
     loc_lo: f64,
     // used only by steady.rs
@@ -570,7 +575,7 @@ impl Model {
             yn: z(nx), dy: z(nx), fx: z(nx), f0: z(nx), k: std::array::from_fn(|_| z(nx)), jf: z(nx * nx), pivf: vec![0; nx],
             lo: vec![], up: vec![], xm: z(ni * nr),
             ra: self.aux.regs(), y0: z(nx), d1: z(nx), d2: z(nx), prev: vec![false; self.events.len()], prevc: vec![0.0; self.comps.len()],
-            pend: vec![], tmp: vec![], sbak: z(nx), amt: z(nx), atol_scale: vec![1.0; nx], stats: [0; 4], ctl: Ctl::default(), rows: (vec![], vec![]), sens: None, loc_lo: 0.0,
+            pend: vec![], tmp: vec![], sbak: z(nx), amt: z(nx), atol_scale: vec![1.0; nx], stats: [0; 4], ctl: Ctl::default(), rows: (vec![], vec![]), sens: None, traj: None, loc_lo: 0.0,
             bdf: Bdf { d: z((BDF_MAX + 3) * nx), jev: z(self.jac.len() + self.dt.len()), sc: std::array::from_fn(|_| z(nx)), ..Default::default() },
             hist: Hist { rd: Mutex::new(self.dtape.regs()), yt: Mutex::new(z(nx)), ..Default::default() },
             rng: Rng::new(0x5eed_e7e7),
