@@ -84,15 +84,24 @@ impl Model {
     pub(super) fn step(&self, w: &mut Work, t: f64, t1: f64, h: &mut f64, rtol: f64, atol: f64) -> Option<f64> {
         let nx = self.nx;
         let nj = self.jac.len();
-        let Work { rr, rf, v, ev, s: y, yn, dy, fx, f0, k, jf, pivf, y0, lo, up, atol_scale: asc, stats: w_stats, hist, ctl, traj, .. } = w;
+        let Work { rr, rf, v, ev, s: y, yn, dy, fx, dslopes, f0, k, jf, pivf, y0, lo, up, atol_scale: asc, stats: w_stats, hist, ctl, traj, .. } = w;
         if !(*h > 0.0) { *h = if ctl.h0 > 0.0 { ctl.h0 } else { (1e-6 * (t1 - t).abs()).max(1e-12) }; }
         *h = ctl.lim(*h);
         self.full_at_solver(hist, rf, v, ev, y, t);
         self.rhs(v, f0);
+        if !self.dt.is_empty() || !self.ddly.is_empty() { fx.fill(0.0); } // stays 0 otherwise
         if !self.dt.is_empty() {
-            fx.fill(0.0);
             for &(i, j, c) in &self.nz {
                 if let Some(p) = self.dt.iter().position(|&r| r == j) { fx[i as usize] += c * ev[nj + p]; }
+            }
+        }
+        if !self.ddly.is_empty() { // delayed values move with time too
+            self.delay_slopes(hist, rf, y, t, dslopes);
+            let nt = nj + self.dt.len();
+            for &(i, j, c) in &self.nz {
+                for (p, &(r, q)) in self.ddly.iter().enumerate() {
+                    if r == j { fx[i as usize] += c * ev[nt + p] * dslopes[q as usize]; }
+                }
             }
         }
         let mut rejected = false;
@@ -412,6 +421,48 @@ mod tests {
         assert!(m.integrate(&mut w, 0.0, 2.0, &mut h, 1e-10, 1e-14));
         let exact = (-4.0f64).exp(); // y = exp(-(t + t^2/2))
         assert!((w.s[0] - exact).abs() < 1e-9 * exact.max(1e-3), "{} {}", w.s[0], exact);
+    }
+
+    /// x = sin(t), c = cos(t), z' = -k (z - input), the input a delayed value or the same function of time.
+    fn driven(k: f64, input: &str, delays: &[(&str, &str, &str, &str)]) -> Model {
+        let rate = [("x", "c".into()), ("c", "-x".into()), ("z", format!("-{k}*(z - ({input}))"))];
+        let names: Vec<&str> = delays.iter().map(|d| d.0).collect();
+        Model::new(s(&["x", "c", "z"]), vec![0.0, 1.0, 0.0], vec![1.0; 3], vec![], vec![], vec![], s(&names), vec![0.0; names.len()],
+                   Rules { rate: rate.into_iter().map(|(n, f)| (n.to_string(), f)).collect(),
+                           delays: delays.iter().map(|d| (d.0.into(), d.1.into(), d.2.into(), d.3.into())).collect(), ..Default::default() }).unwrap()
+    }
+
+    #[test]
+    fn delays_keep_the_order() {
+        // without the time derivative of the delayed values Rodas4 falls to order 2: hundreds of times the steps
+        // (issue seen on examples/DelayModel.ant: 'integration failed' at tight tolerances, out of steps)
+        let cases: [(&str, &str, Vec<(&str, &str, &str, &str)>); 3] = [
+            ("d", "sin(time - 1)", vec![("d", "x", "1", "sin(time)")]),
+            // the delayed expression and the delay time both depend on time
+            ("d", "(time*0.9 - 1)*sin(time*0.9 - 1)", vec![("d", "x*time", "1 + 0.1*time", "sin(time)*time")]),
+            // a delay time that uses another delayed value
+            ("e", "sin(time - 1 - 0.1*sin(time - 1))", vec![("d", "x", "1", "sin(time)"), ("e", "x", "1 + 0.1*d", "sin(time)")]),
+        ];
+        for (input, explicit, delays) in &cases {
+            for k in [1.0, 1000.0] {
+                let run = |m: &Model| {
+                    let (mut w, mut out) = (m.work(), [0.0; 2]);
+                    m.load(&mut w, &[], &[]);
+                    assert!(m.simulate(&mut w, &[0.0, 5.0], 1e-8, 1e-10, &[2], &mut out), "{explicit} k {k}");
+                    (w.stats[1], out[1])
+                };
+                let (n, z) = run(&driven(k, input, delays));
+                // the reference: the same input as a function of time, on the same method (nonstiff mode)
+                let r = driven(k, explicit, &[]);
+                let (mut w, mut h) = (r.work(), 0.0);
+                r.load(&mut w, &[], &[]);
+                assert!(r.integrate(&mut w, 0.0, 5.0, &mut h, 1e-8, 1e-10));
+                let (n0, z0) = (w.stats[1], w.s[2]);
+                println!("{explicit} k {k}: {n} steps, {n0} with explicit time; z {z} {z0}");
+                assert!(n < 2 * n0, "{explicit} k {k}: {n} steps, {n0} with explicit time");
+                assert!((z - z0).abs() < 1e-6, "{explicit} k {k}: {z} vs {z0}");
+            }
+        }
     }
 
     #[test]
